@@ -51,6 +51,8 @@ export class Screen {
 export class Screenshot {
   constructor(data, jpeg) { this.jpeg = jpeg; this.scale = data.scale ?? 1; this.width = data.image_width; this.height = data.image_height; }
   async save(path) { const { writeFile } = await import("node:fs/promises"); await writeFile(path, this.jpeg); return path; }
+  /** A point of this picture, in its pixels, as the phone's own point: `phone.tap(shot.at(420, 260))`. */
+  at(x, y) { return { x: Math.round(x * this.scale), y: Math.round(y * this.scale) }; }
 }
 
 // End-to-end encryption ({ e2e: true }): bodies sealed with AES-256-GCM under a key derived from the token.
@@ -87,11 +89,17 @@ async function open(key, text, nonce) {
 }
 
 export class Phone {
-  constructor({ url, token, timeoutMs = 150_000, retries = 2, e2e } = {}) {
+  /**
+   * `transport`, when given, carries the calls instead of this SDK's own HTTPS request: an async
+   * function (tool, args) -> { data, images } that throws PhoneError. It is for a host that keeps the
+   * phone's address and token to itself and lets scripts reach the phone through it.
+   */
+  constructor({ url, token, timeoutMs = 150_000, retries = 2, e2e, transport } = {}) {
     const env = globalThis.process?.env ?? {};
+    this.transport = transport ?? null;
     this.url = url ?? env.MIU_BRIDGE_URL;
     this.token = token ?? env.MIU_BRIDGE_TOKEN;
-    if (!this.url || !this.token) throw new PhoneError("set MIU_BRIDGE_URL and MIU_BRIDGE_TOKEN, or pass url and token");
+    if (!this.transport && (!this.url || !this.token)) throw new PhoneError("set MIU_BRIDGE_URL and MIU_BRIDGE_TOKEN, or pass url and token", "not_connected");
     this.timeoutMs = timeoutMs;
     this.retries = retries;
     // End-to-end encryption: the relay (or the local network) carries only ciphertext and never sees the token.
@@ -107,6 +115,7 @@ export class Phone {
    */
   async call(tool, args = {}) {
     const clean = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined && v !== null && v !== false));
+    if (this.transport) return this.transport(tool, clean);
     clean.request_id = globalThis.crypto.randomUUID();
     const body = JSON.stringify({ jsonrpc: "2.0", id: ++this.id, method: "tools/call", params: { name: tool, arguments: clean } });
     for (let attempt = 0; ; attempt++) {
