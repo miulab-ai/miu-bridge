@@ -4,3 +4,7 @@ app/.hvigor/
 app/local.properties
 app/.idea/
 app/.sign/
+.relay-deploy/
+tools/__pycache__/
+lock-probe-*/
+harmony-hdc-poc.patch

@@ -296,10 +296,11 @@ export class HdcClient {
     }
   }
 
-  async exec(cmd: string, onOut: (s: string) => void): Promise<void> {
+  async exec(cmd: string, onOut: (s: string) => void, label?: string): Promise<void> {
     const ch = Math.floor(Math.random() * 0x7fffffff) + 1;
     await this.send(ch, CMD_UNITY_EXECUTE, utf8(cmd));
-    this.log('> exec ' + cmd);
+    // The daemon bootstrap command embeds the script and token; keep it out of the UI log.
+    this.log('> exec ' + (label ?? cmd));
     while (true) {
       const r = await this.recv();
       if (r[1] === CMD_KERNEL_ECHO_RAW) {

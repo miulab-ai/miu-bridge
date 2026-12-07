@@ -10,6 +10,8 @@ const PREF = 'hdcpoc';
 @Component
 struct Index {
   @State port: string = '';
+  @State relay: string = '';
+  @State token: string = '';
   @State cmd: string = 'echo ok; id; uitest dumpLayout -p /data/local/tmp/poc.json; ls -l /data/local/tmp/poc.json';
   @State logText: string = '';
   @State busy: boolean = false;
@@ -20,6 +22,8 @@ struct Index {
   aboutToAppear(): void {
     const p = this.prefs();
     this.port = p.getSync('port', '') as string;
+    this.relay = p.getSync('relay', '') as string;
+    this.token = p.getSync('token', '') as string;
     if (this.autoSeq) {
       this.onAuto();
     }
@@ -27,12 +31,15 @@ struct Index {
 
   onAuto(): void {
     this.port = AppStorage.get<string>('autoPort') ?? this.port;
+    this.relay = AppStorage.get<string>('autoRelay') ?? this.relay;
+    this.token = AppStorage.get<string>('autoToken') ?? this.token;
+    const daemon = (AppStorage.get<string>('autoDaemon') ?? '') === '1';
     const c = AppStorage.get<string>('autoCmd') ?? '';
     if (c.length > 0) {
       this.cmd = c;
     }
     if (!this.busy) {
-      this.run();
+      this.run(daemon);
     }
   }
 
@@ -68,12 +75,47 @@ struct Index {
     this.scroller.scrollEdge(Edge.Bottom);
   }
 
-  private async run(): Promise<void> {
+  private shellQuote(s: string): string {
+    return "'" + s.split("'").join("'\\''") + "'";
+  }
+
+  // Push the daemon script (rawfile) to /data/local/tmp and start it with setsid.
+  // The app only does this while it is alive (foreground, or within the ~10 min
+  // continuous-task window); the daemon itself is what keeps running afterwards.
+  private async startShellDaemon(client: HdcClient, b64: util.Base64Helper): Promise<void> {
+    const hp = this.relay.trim();
+    const i = hp.lastIndexOf(':');
+    const host = i > 0 ? hp.slice(0, i) : '';
+    const port = i > 0 ? hp.slice(i + 1) : '';
+    if (!host || !(parseInt(port) > 0) || this.token.length === 0) {
+      throw new Error('relay (host:port) and token are required');
+    }
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const script = ctx.resourceManager.getRawFileContentSync('bridge_daemon.sh');
+    const scriptB64 = b64.encodeToStringSync(script);
+    const cmd = 'mkdir -p /data/local/tmp/mb' +
+      " && printf %s '" + scriptB64 + "' | base64 -d > /data/local/tmp/mb/bridge_daemon.sh" +
+      ' && chmod 755 /data/local/tmp/mb/bridge_daemon.sh' +
+      ' && (setsid sh /data/local/tmp/mb/bridge_daemon.sh ' + this.shellQuote(host) + ' ' + port + ' ' +
+      this.shellQuote(this.token) + ' /data/local/tmp/mb </dev/null >/dev/null 2>&1 &)' +
+      ' ; sleep 1; echo -n "daemon pid: "; cat /data/local/tmp/mb/daemon.pid 2>/dev/null' +
+      ' ; echo -n "matching processes: "; ps -ef | grep bridge_daemon | grep -v grep | wc -l';
+    await client.exec(cmd, (s: string) => {
+      this.logText += s;
+    }, 'bootstrap daemon ' + host + ':' + port);
+    this.log('daemon bootstrap command finished');
+  }
+
+  private async run(daemon: boolean = false): Promise<void> {
     this.busy = true;
     this.startedAt = Date.now();
     this.logText = '';
     const p = this.prefs();
     p.putSync('port', this.port);
+    if (daemon) {
+      p.putSync('relay', this.relay);
+      p.putSync('token', this.token);
+    }
     const b64 = new util.Base64Helper();
     const log = (s: string) => this.log(s);
     let client: HdcClient | undefined;
@@ -99,6 +141,12 @@ struct Index {
       await client.connect(parseInt(this.port));
       await client.authenticate('miu-bridge-poc');
       this.log('AUTH OK');
+
+      if (daemon) {
+        await this.startShellDaemon(client, b64);
+        return;
+      }
+
       await client.exec(this.cmd, (s: string) => {
         this.logText += s;
       });
@@ -127,18 +175,35 @@ struct Index {
       Text('HDC loopback PoC').fontSize(20).fontWeight(FontWeight.Bold)
       Row({ space: 8 }) {
         TextInput({ placeholder: 'hdcd port', text: this.port })
-          .type(InputType.Number).width(140)
+          .type(InputType.Number).width(110)
           .onChange((v: string) => {
             this.port = v;
           })
         Button(this.busy ? '...' : 'Connect + run')
           .enabled(!this.busy)
           .onClick(() => {
-            this.run();
+            this.run(false);
+          })
+      }
+      Row({ space: 8 }) {
+        TextInput({ placeholder: 'relay host:port', text: this.relay })
+          .width(190)
+          .onChange((v: string) => {
+            this.relay = v;
+          })
+        TextInput({ placeholder: 'token', text: this.token })
+          .type(InputType.Password).layoutWeight(1)
+          .onChange((v: string) => {
+            this.token = v;
+          })
+        Button(this.busy ? '...' : 'Start daemon')
+          .enabled(!this.busy)
+          .onClick(() => {
+            this.run(true);
           })
       }
       TextArea({ text: this.cmd })
-        .height(80)
+        .height(60)
         .onChange((v: string) => {
           this.cmd = v;
         })

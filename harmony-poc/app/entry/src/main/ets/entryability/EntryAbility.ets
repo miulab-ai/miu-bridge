@@ -23,6 +23,13 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('autoLoop', l !== undefined ? Number(l) : 0);
       const b = want.parameters?.['bg'];
       AppStorage.setOrCreate('autoBg', b !== undefined ? String(b) : '');
+      // --ps daemon 1 --ps relay host:port --ps token <hex> starts the shell daemon.
+      const d = want.parameters?.['daemon'];
+      const r = want.parameters?.['relay'];
+      const t = want.parameters?.['token'];
+      AppStorage.setOrCreate('autoDaemon', d !== undefined ? String(d) : '');
+      AppStorage.setOrCreate('autoRelay', r !== undefined ? String(r) : '');
+      AppStorage.setOrCreate('autoToken', t !== undefined ? String(t) : '');
       AppStorage.setOrCreate('autoSeq', Date.now());
     }
   }
