@@ -1,0 +1,5 @@
+app/**/build/
+app/**/oh_modules/
+app/.hvigor/
+app/local.properties
+app/.idea/

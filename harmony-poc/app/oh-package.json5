@@ -1,0 +1,6 @@
+{
+  "modelVersion": "6.0.0",
+  "description": "HDC loopback proof of concept",
+  "dependencies": {},
+  "devDependencies": {}
+}
