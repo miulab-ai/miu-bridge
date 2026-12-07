@@ -5,14 +5,16 @@
 set -eu
 SERVER="${1:?usage: deploy.sh user@server}"
 cd "$(dirname "$0")/.."
-tar czf - --exclude node_modules --exclude '*.db*' host | ssh "$SERVER" 'rm -rf /tmp/miu-harmony-host && mkdir -p /tmp/miu-harmony-host && tar xzf - -C /tmp/miu-harmony-host'
+(cd host && npm ci --omit=dev --no-audit --no-fund >/dev/null)
+# The server has node but no npm; the dependencies are plain JavaScript and WebAssembly, so they travel as they are.
+COPYFILE_DISABLE=1 tar czf - --no-xattrs --exclude '*.db*' --exclude test host | ssh "$SERVER" 'rm -rf /tmp/miu-harmony-host && mkdir -p /tmp/miu-harmony-host && tar xzf - -C /tmp/miu-harmony-host'
 scp -q deploy/miu-harmony.service "$SERVER":/tmp/miu-harmony.service
 ssh "$SERVER" 'set -e
   id miu-harmony >/dev/null 2>&1 || sudo useradd --system --no-create-home --shell /usr/sbin/nologin miu-harmony
   sudo install -d -o miu-harmony -g miu-harmony -m 700 /var/lib/miu-harmony
   sudo mkdir -p /opt/miu-harmony
   sudo rm -rf /opt/miu-harmony/host.new && sudo mv /tmp/miu-harmony-host/host /opt/miu-harmony/host.new
-  cd /opt/miu-harmony/host.new && sudo npm ci --omit=dev --no-audit --no-fund >/dev/null 2>&1 || sudo npm install --omit=dev --no-audit --no-fund >/dev/null
+  sudo chown -R root:root /opt/miu-harmony/host.new
   sudo rm -rf /opt/miu-harmony/host.old && { [ -d /opt/miu-harmony/host ] && sudo mv /opt/miu-harmony/host /opt/miu-harmony/host.old || true; }
   sudo mv /opt/miu-harmony/host.new /opt/miu-harmony/host
   sudo install -m 644 /tmp/miu-harmony.service /etc/systemd/system/miu-harmony.service

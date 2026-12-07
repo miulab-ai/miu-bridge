@@ -145,7 +145,10 @@ export function formatLayout(parsed, book, { maxLines = MAX_LINES } = {}) {
     const own = label(n);
     const actionable = n.clickable || n.longClickable || n.checkable;
     const interactive = actionable || editable(n) || n.scrollable;
-    const show = hasArea && (interactive || (own !== null && !covered));
+    // A wrapper with nothing of its own around one actionable child is the same target: show the child only.
+    const wrapper = actionable && own === null && !editable(n) && !n.scrollable && n.children.length === 1 &&
+      (n.children[0].clickable || n.children[0].longClickable || n.children[0].checkable) && n.children[0].visible;
+    const show = hasArea && !wrapper && (interactive || (own !== null && !covered));
     let childDepth = depth;
     let childCovered = covered;
     if (show) {
@@ -170,7 +173,9 @@ export function formatLayout(parsed, book, { maxLines = MAX_LINES } = {}) {
     for (const c of n.children) visit(c, childDepth, childCovered);
   };
 
-  const shown = parsed.windows.filter((w) => w.root.visible);
+  // With an app in front, the status and navigation bars (thin system windows) are left out.
+  const thin = (w) => w.bundle === SCENEBOARD && (w.root.bottom - w.root.top) < height * 0.15;
+  const shown = parsed.windows.filter((w) => w.root.visible && !(parsed.app && thin(w)));
   shown.forEach((w, i) => {
     if (shown.length > 1) lines.push(`-- window ${i + 1}` + (w.bundle ? ` "${w.bundle}"` : ""));
     visit(w.root, 0, false);

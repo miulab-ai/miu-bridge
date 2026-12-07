@@ -139,11 +139,13 @@ try to unlock it yourself.
 
 /** Bundles that are system UI, not apps the owner opened. */
 const SYSTEM_UI = new Set(["com.ohos.sceneboard", "com.ohos.systemui", "com.huawei.hmos.inputmethod"]);
+const SYSTEM_IME = "com.huawei.hmos.inputmethod";
 const KEYS = { back: "Back", home: "Home", enter: "2054" };
 const SETTLE_FIRST_MS = 400;
 const UNCHANGED_WAIT_MS = 1500;
 const LOADING_WAIT_MS = 3000;
 const KEEP_AWAKE_MS = 10 * 60_000;
+const RECENT_MS = 4000;
 
 /**
  * One phone's tools, over its link. [store] persists per-phone choices ({blocked: string[]}).
@@ -155,6 +157,7 @@ export class PhoneTools {
     this.blocked = blocked;
     this.book = new RefBook();
     this.last = null; // the latest formatted snapshot
+    this.lastAt = 0;
     this.handedOff = null;
     this.mainAbility = new Map();
     this.apps = null; // {at, list}
@@ -197,12 +200,20 @@ export class PhoneTools {
     if (gz.length > 10) {
       try { snap = formatLayout(parseLayout(zlib.gunzipSync(gz).toString("utf8")), this.book); } catch { snap = null; }
     }
-    if (snap) this.last = snap;
-    return { screen, power: state, snap };
+    if (snap) { this.last = snap; this.lastAt = Date.now(); }
+    return { screen, power: state, snap, skipped: /SKIPPED/.test(head) };
   }
 
-  /** The screen, refusing a lock screen or a screen that is off. */
-  async readyScreen() {
+  /**
+   * The screen, refusing a lock screen or a screen that is off. With [recent], a snapshot read in the
+   * last few seconds stands in for a new read (one read takes over a second on this phone); the action
+   * that follows checks that the screen is still on in the same command.
+   */
+  async readyScreen({ recent = false } = {}) {
+    if (recent && this.last && !this.last.locked && Date.now() - this.lastAt < RECENT_MS) {
+      await this.keepAwake();
+      return this.last;
+    }
     const r = await this.read();
     if (r.screen === "off") throw new ToolError("the phone's screen is off. Ask the owner to turn it on and unlock it; this phone only works while they can see it", "screen_off");
     if (!r.snap) throw new ToolError("the screen could not be read; try again in a moment", "unreadable");
@@ -270,7 +281,11 @@ export class PhoneTools {
    * progress indicator shows, or the waits run out. Returns the result payload.
    */
   async act(done, before, input, { expectChange = true } = {}) {
-    let r = await this.read(`${input} >/dev/null 2>&1; sleep ${SETTLE_FIRST_MS / 1000}; `);
+    // The input runs only if the screen is still on: input on a dark screen lands on the lock screen.
+    const guarded = `P=$(hidumper -s 3301 -a -a 2>/dev/null | grep -m1 'Current State'); ` +
+      `case "$P" in *AWAKE*|"") { ${input} ; } >/dev/null 2>&1; sleep ${SETTLE_FIRST_MS / 1000} ;; *) echo SKIPPED ;; esac; `;
+    let r = await this.read(guarded);
+    if (r.skipped) throw new ToolError("the phone's screen turned off; nothing was done. Ask the owner to turn it on and unlock it", "screen_off");
     const start = Date.now();
     for (;;) {
       if (!r.snap) break;
@@ -389,7 +404,7 @@ export class PhoneTools {
   async t_long_press(args) { return this.pointAction(args, "longClick", "long-pressed"); }
 
   async pointAction(args, verb, word) {
-    const before = await this.readyScreen();
+    const before = await this.readyScreen({ recent: true });
     let x, y, what;
     if (args.ref !== undefined && args.ref !== null && args.ref !== "") {
       const hit = await this.locate(before, String(args.ref));
@@ -407,13 +422,23 @@ export class PhoneTools {
   }
 
   async t_swipe(args) {
-    const before = await this.readyScreen();
+    const before = await this.readyScreen({ recent: true });
     const { width: w, height: h } = before;
     let x1, y1, x2, y2;
     const dir = String(args.direction ?? "").toLowerCase();
     if (dir) {
-      const cx = Math.round(w / 2), cy = Math.round(h / 2);
-      const dy = Math.round(h * 0.3), dx = Math.round(w * 0.3);
+      // Across the middle of the largest list on screen (a two-pane layout has none in the screen's middle),
+      // else across the middle of the screen.
+      let box = [0, 0, w, h];
+      let area = 0;
+      for (const i of before.refs.values()) {
+        if (i.role !== "list" || !i.bounds) continue;
+        const [l, t, r, b] = [Math.max(i.bounds[0], 0), Math.max(i.bounds[1], 0), Math.min(i.bounds[2], w), Math.min(i.bounds[3], h)];
+        const a = (r - l) * (b - t);
+        if (a > area && r - l > w * 0.2 && b - t > h * 0.2) { area = a; box = [l, t, r, b]; }
+      }
+      const cx = Math.round((box[0] + box[2]) / 2), cy = Math.round((box[1] + box[3]) / 2);
+      const dy = Math.round((box[3] - box[1]) * 0.3), dx = Math.round((box[2] - box[0]) * 0.3);
       const map = { up: [cx, cy + dy, cx, cy - dy], down: [cx, cy - dy, cx, cy + dy], left: [cx + dx, cy, cx - dx, cy], right: [cx - dx, cy, cx + dx, cy] };
       if (!map[dir]) throw new ToolError("direction is up, down, left or right", "bad_request");
       [x1, y1, x2, y2] = map[dir];
@@ -430,7 +455,7 @@ export class PhoneTools {
 
   async t_type(args) {
     const text = String(args.text ?? "");
-    let before = await this.readyScreen();
+    let before = await this.readyScreen({ recent: true });
     let target = null;
     if (args.ref) {
       const hit = await this.locate(before, String(args.ref));
@@ -445,14 +470,19 @@ export class PhoneTools {
     const focus = target ? `uitest uiInput click ${target.x} ${target.y} >/dev/null 2>&1; sleep 0.3; ` : "";
     const type = text ? `; uitest uiInput text ${q(text)}` : "";
     const where = target ? `[${target.ref}]` : "the focused field";
-    return this.act(`typed into ${where}`, before, `${focus}${clear}${type}`, { expectChange: text.length > 0 });
+    // Third-party keyboards (WeType, say) take injected Latin keys as pinyin and leave them in their candidate
+    // bar. The system keyboard writes them as they are, so it stands in while typing and the owner's comes back.
+    const ime = `O=$(ime -g 2>/dev/null | sed -n 's/.*is: \\([^,]*\\),.*/\\1/p'); ` +
+      `if [ -n "$O" ] && [ "$O" != ${SYSTEM_IME} ]; then ime -s ${SYSTEM_IME} >/dev/null 2>&1 && sleep 0.5; fi; `;
+    const restore = `; if [ -n "$O" ] && [ "$O" != ${SYSTEM_IME} ]; then sleep 0.2; ime -s "$O" >/dev/null 2>&1; fi`;
+    return this.act(`typed into ${where}`, before, `${ime}${focus}${clear}${type}${restore}`, { expectChange: text.length > 0 });
   }
 
   async t_key(args) {
     const key = String(args.key ?? "").toLowerCase();
     const code = KEYS[key];
     if (!code) throw new ToolError("key is back, enter or home", "bad_request");
-    const before = await this.readyScreen();
+    const before = await this.readyScreen({ recent: true });
     return this.act(`pressed ${key}`, before, `uitest uiInput keyEvent ${code}`);
   }
 
@@ -460,7 +490,7 @@ export class PhoneTools {
     const pkg = String(args.package ?? "").trim();
     if (!/^[A-Za-z0-9_.]+$/.test(pkg)) throw new ToolError("package is a bundle name, e.g. com.huawei.hmos.settings", "bad_request");
     this.checkBlocked(pkg);
-    const before = await this.readyScreen();
+    const before = await this.readyScreen({ recent: true });
     let ability = this.mainAbility.get(pkg);
     if (!ability) {
       const { text } = await this.sh(`bm dump -n ${q(pkg)} 2>/dev/null | grep -m1 -E '"mainAbility"|"mainElementName"'`, 15);
@@ -468,9 +498,11 @@ export class PhoneTools {
       if (!ability) throw new ToolError(`${pkg} is not installed, or has nothing to open; see phone_apps`, "not_found");
       this.mainAbility.set(pkg, ability);
     }
-    const { text: started } = await this.sh(`aa start -b ${q(pkg)} -a ${q(ability)} 2>&1`, 15);
-    if (!/success/i.test(started)) throw new ToolError(`${pkg} did not start: ${started.trim().slice(0, 200)}`, "launch_failed");
-    return this.waitForApp(pkg, before, `launched ${pkg}`);
+    // aa prints nothing and exits 0 without a terminal, whether or not the app started: the screen says.
+    await this.sh(`aa start -b ${q(pkg)} -a ${q(ability)} >/dev/null 2>&1`, 15);
+    const result = await this.waitForApp(pkg, before, `launched ${pkg}`);
+    if (result.package !== pkg) throw new ToolError(`${pkg} did not come to the front; ${result.package ?? "nothing"} is there. Take a phone_snapshot`, "launch_failed");
+    return result;
   }
 
   /** Reads until [pkg] is in front and its first screen has something on it, up to 8 s. */
@@ -488,8 +520,7 @@ export class PhoneTools {
     const url = String(args.url ?? "").trim();
     if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) throw new ToolError("url must be absolute, e.g. https://example.com", "bad_request");
     const before = await this.readyScreen();
-    const { text } = await this.sh(`aa start -A ohos.want.action.viewData -U ${q(url)} 2>&1`, 15);
-    if (!/success/i.test(text)) throw new ToolError(`nothing opened ${url}: ${text.trim().slice(0, 200)}`, "launch_failed");
+    await this.sh(`aa start -A ohos.want.action.viewData -U ${q(url)} >/dev/null 2>&1`, 15);
     let r = await this.read("sleep 1; ");
     const deadline = Date.now() + 6000;
     while (Date.now() < deadline && r.snap && (r.snap.signature === before.signature || r.snap.busy)) {

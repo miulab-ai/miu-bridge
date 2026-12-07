@@ -4,6 +4,13 @@ import { promptAction } from '@kit.ArkUI';
 import { Bridge, Step, AppInfo } from '../bridge/Bridge';
 
 /** What the page shows, copied from the Bridge on every change so the whole page re-renders. */
+interface StepArgs {
+  title: Resource;
+  body: Resource | string;
+  step: Step;
+  last: boolean;
+}
+
 class View {
   debugging: Step = Step.IDLE;
   debuggingDetail: string = '';
@@ -109,31 +116,32 @@ struct Index {
 
   // ---- pieces ----
 
+  // One object literal: ArkUI then passes it by reference, so the row follows state changes.
   @Builder
-  stepRow(title: Resource, body: Resource | string, step: Step, last: boolean) {
+  stepRow(a: StepArgs) {
     Row({ space: 12 }) {
       Stack() {
-        if (step === Step.WORKING) {
+        if (a.step === Step.WORKING) {
           LoadingProgress().width(22).height(22).color($r('app.color.accent'))
         } else {
-          Text(step === Step.DONE ? '✓' : step === Step.FAILED ? '!' : '')
+          Text(a.step === Step.DONE ? '✓' : a.step === Step.FAILED ? '!' : '')
             .fontSize(13).fontWeight(FontWeight.Bold)
-            .fontColor(step === Step.FAILED ? $r('app.color.warn') : $r('app.color.accent'))
+            .fontColor(a.step === Step.FAILED ? $r('app.color.warn') : $r('app.color.accent'))
         }
       }
       .width(26).height(26).borderRadius(13)
-      .backgroundColor(step === Step.DONE ? $r('app.color.accent_soft') : step === Step.FAILED ? $r('app.color.warn_soft') : $r('app.color.bg'))
+      .backgroundColor(a.step === Step.DONE ? $r('app.color.accent_soft') : a.step === Step.FAILED ? $r('app.color.warn_soft') : $r('app.color.bg'))
 
       Column({ space: 2 }) {
-        Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
-        Text(body).fontSize(13).fontColor(step === Step.FAILED ? $r('app.color.warn') : $r('app.color.muted'))
+        Text(a.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
+        Text(a.body).fontSize(13).fontColor(a.step === Step.FAILED ? $r('app.color.warn') : $r('app.color.muted'))
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
     }
     .alignItems(VerticalAlign.Top)
     .padding({ top: 12, bottom: 12 })
-    .border(last ? {} : { width: { bottom: 1 }, color: $r('app.color.line') })
+    .border(a.last ? {} : { width: { bottom: 1 }, color: $r('app.color.line') })
   }
 
   @Styles
@@ -261,10 +269,10 @@ struct Index {
         // setup steps
         Column({ space: 4 }) {
           this.sectionTitle($r('app.string.section_setup'))
-          this.stepRow($r('app.string.step_debugging'), this.debuggingBody(), this.v.debugging, false)
-          this.stepRow($r('app.string.step_permit'), this.permitBody(), this.v.permit, false)
-          this.stepRow($r('app.string.step_pairing'), this.pairingBody(), this.v.pairing, false)
-          this.stepRow($r('app.string.step_daemon'), this.daemonBody(), this.v.daemon, true)
+          this.stepRow({ title: $r('app.string.step_debugging'), body: this.debuggingBody(), step: this.v.debugging, last: false })
+          this.stepRow({ title: $r('app.string.step_permit'), body: this.permitBody(), step: this.v.permit, last: false })
+          this.stepRow({ title: $r('app.string.step_pairing'), body: this.pairingBody(), step: this.v.pairing, last: false })
+          this.stepRow({ title: $r('app.string.step_daemon'), body: this.daemonBody(), step: this.v.daemon, last: true })
           if (!this.v.online && !this.v.busy) {
             Button($r('app.string.retry'))
               .width('100%').margin({ top: 8 })
