@@ -32,6 +32,7 @@ export class Screen {
     this.notice = data.notice ?? null; // e.g. the background display was restarted
     this.loading = Boolean(data.loading); // still loading after the wait: wait() for the content you expect
     this.restarted = Boolean(data.restarted); // the display was restarted: apps on it were closed, launch again
+    this.protected = data.protected ?? []; // windows in front protected from capture (FLAG_SECURE): black here, input does not reach them
     // The picture of this screen, when you asked for one ({screenshot: true}) or the app exposes no element tree.
     this.screenshot = images.length ? new Screenshot(data, images[0]) : null;
   }

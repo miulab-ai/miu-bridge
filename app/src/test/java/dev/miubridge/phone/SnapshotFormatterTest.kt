@@ -69,6 +69,35 @@ class SnapshotFormatterTest {
     }
 
     @Test
+    fun readingTextIsWholeAndButtonsStayShort() {
+        val body = "正文".repeat(300) // 600 characters
+        val page = box(0, 0, 1080, 2340).copy(
+            children = listOf(
+                box(0, 0, 1080, 800).copy(className = "android.widget.TextView", text = body),
+                box(0, 800, 1080, 900).copy(className = "android.widget.Button", clickable = true, text = body),
+                box(0, 900, 1080, 1000).copy(
+                    clickable = true,
+                    children = listOf(box(0, 900, 1080, 1000).copy(className = "android.widget.TextView", text = body)),
+                ),
+            ),
+        )
+        val lines = SnapshotFormatter.format("h", null, listOf(UiWindow(null, page)), 1080, 2340).text.lines()
+        assertTrue(lines[1].contains(body))
+        assertTrue(lines[2].contains("正文".repeat(39) + "正…\""))
+        assertTrue(lines[3].contains("正文".repeat(39) + "正…\""))
+        assertEquals(4, lines.size)
+
+        // One screen gives at most about 12 000 characters of such text; past that, paragraphs are cut short again.
+        val long = "字".repeat(3900)
+        val wall = box(0, 0, 1080, 2340).copy(
+            children = List(6) { box(0, it * 100, 1080, it * 100 + 100).copy(className = "android.widget.TextView", text = long + it) },
+        )
+        val text = SnapshotFormatter.format("h", null, listOf(UiWindow(null, wall)), 1080, 2340).text
+        assertTrue(text.length in 11_000..13_500)
+        assertTrue(text.lines().last().endsWith("…\" @540,550"))
+    }
+
+    @Test
     fun emptyDisplaySaysSo() {
         val snap = SnapshotFormatter.format("h", null, emptyList(), 100, 100)
         assertTrue(snap.text.contains("phone_launch"))

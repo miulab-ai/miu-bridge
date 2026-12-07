@@ -135,6 +135,45 @@ It is the same on every phone: 1080 x 2400 at 420 dpi, upright, whatever the dev
 or how a foldable is folded. Agents see one layout and positions noted on one phone mean the same on
 another. Font size, language, theme and app versions still differ between phones.
 
+## Video of the background display (over USB)
+
+For a person to watch and operate the background display from the computer the phone is plugged
+into, the helper serves it as live H.264 on the local socket `miubridge-cast`. Only the shell user
+(adb) and root may open it, so it is reached only through USB debugging:
+
+```bash
+adb forward tcp:0 localabstract:miubridge-cast   # prints the port
+```
+
+Out, repeatedly: 4 bytes of length (big-endian, counting what follows), 1 byte of kind, the payload.
+
+| Kind | Payload |
+| --- | --- |
+| `M` | JSON `{ w, h, pixelW, pixelH, touch: true, protected }`: the display's pixels (touches are given in these), the video's, and the windows in front protected from capture; sent again when those change |
+| `V` | 1 byte (1 = key frame), 8 bytes of time in microseconds, one frame as Annex-B H.264 |
+| `E` | JSON `{ error }`, then the connection closes |
+
+In, one JSON object per line: first the settings `{ fps, bitrate, maxSide }`, then any of
+`{ t: "k" }` (a key frame), `{ t: "touch", phase: "down" | "move" | "up", x, y }`,
+`{ t: "scroll", x, y, dx, dy }` (as a wheel would), `{ t: "text", text }` (pasted) and
+`{ t: "key", combo }` (`return`, `delete`, `tab`, `back`, arrows, `ctrl+a` …).
+
+The video is a second display that mirrors the background one, scaled down, in a display group of
+its own so that it draws while the phone sleeps; screenshots go on as before. One viewer at a time:
+a new connection ends the one before. Miu Desk's hand-off page uses it to give the phone to its owner
+through a link.
+
+## Windows protected from capture
+
+Apps mark some windows FLAG_SECURE, many sign-in and payment pages among them. Android draws those
+only on secure displays, and making the background display one takes CAPTURE_SECURE_VIDEO_OUTPUT,
+which the shell user does not have. So on the background display such a window is black, in
+screenshots and in the cast video, and injected taps and keys do not reach it (Back included); its
+element tree still reads. The helper finds them in `dumpsys window windows` (visible, on the
+background display, `SECURE` among the flags): every result that returns a screen then carries
+`protected` (the windows) and a `notice`, and the cast's `M` lists them. Only the phone's own
+screen shows and operates them (`phone_handoff`).
+
 ## Known adbd behaviour
 
 If the "Allow USB debugging?" prompt goes away unanswered, adbd keeps waiting for that answer and

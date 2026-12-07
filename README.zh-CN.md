@@ -4,8 +4,8 @@
 
 **让任何 AI agent 操作你安卓手机上的应用，同时不耽误你自己用手机。**
 
-[![最新版本](https://img.shields.io/github/v/release/js8544/miu-bridge?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/js8544/miu-bridge/releases/latest)
-[![许可证](https://img.shields.io/github/license/js8544/miu-bridge?label=%E8%AE%B8%E5%8F%AF%E8%AF%81)](LICENSE)
+[![最新版本](https://img.shields.io/github/v/release/miulab-ai/miu-bridge?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/miulab-ai/miu-bridge/releases/latest)
+[![许可证](https://img.shields.io/github/license/miulab-ai/miu-bridge?label=%E8%AE%B8%E5%8F%AF%E8%AF%81)](LICENSE)
 
 <p align="center"><img src="docs/hero.png" alt="左：手机自己的屏幕，显示 Miu Bridge。右：后台屏，agent 在上面打开了系统设置。" width="640"></p>
 
@@ -15,7 +15,7 @@ agent 也能接着做。任何设备上的任何 agent 都能用（Claude Code�
 
 ## 安装
 
-1. 从[最新发布页](https://github.com/js8544/miu-bridge/releases/latest)下载 APK 并安装（Android 11 及以上）。
+1. 从[最新发布页](https://github.com/miulab-ai/miu-bridge/releases/latest)下载 APK 并安装（Android 11 及以上）。
 2. 打开 Miu Bridge，照着清单一步步做。大约两分钟，不需要电脑，也不需要注册账号。
 
 少数手机没有“无线调试”页面（比如 HarmonyOS 4），每次重启后需要用电脑连一次，见[实现说明](docs/internals.md)。
@@ -58,7 +58,8 @@ print(phone.snapshot())
 - **中转服务器能看到它转发的内容，除非 agent 加密。** 用 SDK 的 agent 可以打开端到端加密，这时中转只看得到密文，也看不到口令。普通的
   MCP 连接由 HTTPS 保护到中转为止。
 - **口令就是你手机的钥匙。** 只给你信得过的 agent。
-- **哪些应用能被 agent 打开由你定：** 除黑名单外全部可用，或者只允许白名单里的。
+- **哪些应用能被 agent 打开由你定：** 除黑名单外全部可用，或者只允许白名单里的。银行、支付、证券、报税和密码类应用默认就在黑名单里，
+  你手动移除后 agent 才能打开。
 - **Android 13 及以上**可以在锁屏、熄屏状态下工作。Android 12 及以下，agent 干活时手机需要保持解锁。
 - 自动操作某个应用可能违反它的用户协议。用不用由你决定，责任也由你承担。
 

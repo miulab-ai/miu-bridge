@@ -142,6 +142,11 @@
     <string name="action_turn_off">Turn off</string>
     <string name="update_title">Version %1$s is available</string>
     <string name="update_body">Tap to open the download page</string>
+    <string name="update_body_install">Tap to download and install it</string>
+    <string name="update_body_allow">Tap, allow Miu Bridge to install updates, then come back and tap again</string>
+    <string name="update_downloading">Downloading… %1$d%%</string>
+    <string name="update_failed">Download failed. Tap to try again</string>
+    <string name="update_bad_file">The downloaded file did not match the release, so it was not installed. Tap to try again</string>
     <string name="trace_title">Help improve Miu Bridge</string>
     <string name="trace_body">Send anonymous usage data from tool calls on this phone: which tool, which app, whether it worked, the error code, and how long it took. It helps us find where agents get stuck. You can change this at any time in More.</string>
     <string name="trace_never">Usage data never includes what is on the screen, screenshots, anything typed, links, your account or email. A random id is used instead of your account, and leaving deletes what was sent.</string>
@@ -166,8 +171,9 @@
     <string name="apps_policy_title">Apps agents may open</string>
     <string name="apps_policy_mode_block">Block list</string>
     <string name="apps_policy_mode_allow">Allow list</string>
-    <string name="apps_policy_explain_block">Agents can open every app except the ones you tick. With nothing ticked, every app is open to them.</string>
+    <string name="apps_policy_explain_block">Agents can open every app except the ones you tick. Banks, payment, brokers, tax and password apps start ticked; untick one to let agents open it.</string>
     <string name="apps_policy_explain_allow">Agents can open only the apps you tick, and no others. With nothing ticked, they cannot open any app.</string>
+    <string name="apps_policy_risky">Closed by default: money, ID or passwords</string>
     <string name="apps_policy_all">All apps</string>
     <string name="apps_policy_blocked">Block list: %1$d apps closed to agents</string>
     <string name="apps_policy_allowed">Allow list: only %1$d apps</string>

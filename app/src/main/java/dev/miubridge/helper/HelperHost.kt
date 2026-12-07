@@ -12,6 +12,9 @@ class HelperFailure(message: String) : Exception(message)
 internal class HelperHost(main: Handler, private val apk: String) {
     private val screen = VirtualScreen(main)
     private val input by lazy { InputInjector() }
+
+    /** The display as video for the computer the phone is plugged into: see [Cast]. */
+    val cast = Cast(screen, { input }, { wake(it) })
     private val tasks by lazy { Tasks() }
 
     @Synchronized
@@ -44,6 +47,7 @@ internal class HelperHost(main: Handler, private val apk: String) {
             ok().put("woke", wake(display())).put("display", display()) to null
         }
         "sleep" -> ok().put("slept", screen.turn(on = false)) to null
+        "protected" -> ok().put("windows", org.json.JSONArray(SecureWindows.on(display()))) to null
         "screenshot" -> {
             val shot = screen.screenshot(r.optInt("maxWidth", 720), r.optInt("quality", 70))
             ok().put("bin", true).put("width", shot.width).put("height", shot.height) to shot.jpeg

@@ -44,7 +44,7 @@ com.android.settings
 
 The first line is the app in front; then one line per element: ref, role, `"label"`, `@x,y` (its
 centre, in the phone's pixels), `#id`. A `Screen` also has `.text`, `.lines`, `.texts()`,
-`.find(regex)` (a ref), `.package`, `.done`, `.warning`, `.notice`, `.loading`, `.restarted`,
+`.find(regex)` (a ref), `.package`, `.done`, `.warning`, `.notice`, `.loading`, `.restarted`, `.protected`,
 `.screenshot`.
 
 `type(text, target?)` replaces the text of an input. `swipe("up")` shows what is further down.
@@ -94,6 +94,10 @@ screen.
 - A `Screen` with `.warning` set shows a rate-limit or verification screen of the app.
 - A `Screen` with `.restarted` set means the background display was restarted and the apps on it
   were closed.
+- A `Screen` with `.protected` set (and a `.notice` saying so) has a window in front that the app
+  protects from capture, as many sign-in and payment pages do. On the background display it is
+  black in screenshots and in a hand-off link's video, and taps and keys do not reach it; its
+  elements still read. Only the phone's own screen shows and operates it (`phone.handoff()`).
 
 ## Errors
 

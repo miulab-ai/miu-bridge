@@ -1,6 +1,9 @@
 package dev.miubridge.server
 
+import org.json.JSONArray
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,5 +27,22 @@ class UpdatesTest {
         assertFalse(Updates.isNewer("", "0.1.0"))
         assertFalse(Updates.isNewer("latest", "0.1.0"))
         assertFalse(Updates.isNewer("1.x", "0.1.0"))
+    }
+
+    private val sha = "ec32ae2495a3a4ca7ab8f499432ffb75439c47c5d0a8c0a3ee78281c8c8c6218"
+
+    @Test fun theApkOnGithubWithADigestIsPicked() {
+        val assets = JSONArray("""[
+            {"name":"notes.txt","browser_download_url":"https://github.com/o/r/releases/download/v1/notes.txt","digest":"sha256:$sha"},
+            {"name":"app.apk","browser_download_url":"https://github.com/o/r/releases/download/v1/app.apk","digest":"sha256:${sha.uppercase()}"}
+        ]""")
+        assertEquals("https://github.com/o/r/releases/download/v1/app.apk" to sha, Updates.apkOf(assets))
+    }
+
+    @Test fun anApkWithoutADigestOrOffGithubIsNot() {
+        assertNull(Updates.apkOf(JSONArray("""[{"name":"app.apk","browser_download_url":"https://github.com/o/r/app.apk"}]""")))
+        assertNull(Updates.apkOf(JSONArray("""[{"name":"app.apk","browser_download_url":"https://example.com/app.apk","digest":"sha256:$sha"}]""")))
+        assertNull(Updates.apkOf(JSONArray("""[{"name":"app.apk","browser_download_url":"https://github.com/o/r/app.apk","digest":"md5:abc"}]""")))
+        assertNull(Updates.apkOf(null))
     }
 }

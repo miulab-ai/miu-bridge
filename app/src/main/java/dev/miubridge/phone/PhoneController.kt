@@ -225,6 +225,7 @@ class PhoneController(private val context: Context) : CommandHandler {
                     "Apps that were open on it were closed by that, not by a crash. Launch what you need again.",
             )
         }
+        if (result is CommandResult.Ok && name in RETURNS_SCREEN && !passive) shielded(result)
         result
     } catch (e: BadRequest) {
         CommandResult.Error(e.message ?: "bad request", e.code)
@@ -232,6 +233,23 @@ class PhoneController(private val context: Context) : CommandHandler {
         CommandResult.Error(e.message ?: "phone helper failed", "helper_failed")
     } catch (e: IOException) {
         CommandResult.Error("phone helper unavailable: ${state.value.message.ifBlank { e.javaClass.simpleName }}", "display_not_ready")
+    }
+
+    /**
+     * Says so in a result when a window in front is protected from capture (FLAG_SECURE): on the
+     * background display it is black in screenshots and in the hand-off video (see SecureWindows).
+     */
+    private suspend fun shielded(result: CommandResult.Ok) {
+        val h = helper ?: return
+        val windows = runCatching { withContext(Dispatchers.IO) { h.call("protected", timeoutMs = 6_000) } }.getOrNull()
+            ?.json?.optJSONArray("windows") ?: return
+        if (windows.length() == 0) return
+        val names = (0 until windows.length()).map { windows.getString(it) }
+        val text = "Protected from capture (FLAG_SECURE): ${names.joinToString()}. On the background display it is black " +
+            "in screenshots and in the video of a hand-off link, and taps and keys sent to it do not reach it; its " +
+            "elements still read here. Only the phone's own screen shows and operates it (phone_handoff)."
+        result.payload.put("protected", JSONArray(names))
+        result.payload.put("notice", result.payload.optString("notice").let { if (it.isEmpty()) text else "$it\n$text" })
     }
 
     /**

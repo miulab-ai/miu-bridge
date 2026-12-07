@@ -103,6 +103,7 @@ import dev.miubridge.server.McpServer
 import dev.miubridge.server.RelayClient
 import dev.miubridge.server.Updates
 import dev.miubridge.phone.AppPolicy
+import dev.miubridge.phone.RiskyApps
 import dev.miubridge.ui.AppIcons
 import dev.miubridge.ui.MiuBridgeTheme
 import dev.miubridge.ui.LivePane
@@ -113,6 +114,8 @@ import dev.miubridge.ui.rememberLiveViewEnabled
 import dev.miubridge.ui.ScreenWatchDialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
+import dev.miubridge.server.Installer
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -272,19 +275,71 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** Where fetching an update stands: null idle, 0..1 downloading, or the reason it stopped. */
+    private sealed interface Fetch {
+        data class Downloading(val progress: Float) : Fetch
+        data class Failed(val why: String) : Fetch
+    }
+
     @Composable
     private fun UpdateCard(release: Updates.Release) {
+        var fetch by remember { mutableStateOf<Fetch?>(null) }
+        // Read again on each return to the app, since the owner allows installs in settings.
+        val canInstall = remember(resumes) { Installer.allowed(this) }
+        val failedText = stringResource(R.string.update_failed)
+        val badText = stringResource(R.string.update_bad_file)
+        fun start() {
+            if (release.apk == null) {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(release.page))) }
+                return
+            }
+            if (fetch is Fetch.Downloading) return
+            if (!Installer.allowed(this)) {
+                // Android asks once; the owner comes back and taps again.
+                runCatching { Installer.askToAllow(this) }
+                return
+            }
+            fetch = Fetch.Downloading(0f)
+            // The activity's scope, so the download is not dropped when the card leaves the screen.
+            lifecycleScope.launch {
+                fetch = try {
+                    val apk = Updates(this@MainActivity).download(release) { p -> runOnUiThread { fetch = Fetch.Downloading(p) } }
+                    Installer.install(this@MainActivity, apk)
+                    null
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Fetch.Failed(if (e.message == "checksum mismatch") badText else failedText)
+                }
+            }
+        }
+        val body = when (val f = fetch) {
+            null -> stringResource(
+                when {
+                    release.apk == null -> R.string.update_body
+                    canInstall -> R.string.update_body_install
+                    else -> R.string.update_body_allow
+                },
+            )
+            is Fetch.Downloading -> stringResource(R.string.update_downloading, (f.progress * 100).toInt())
+            is Fetch.Failed -> f.why
+        }
         Box(Modifier.padding(bottom = 12.dp)) {
             GroupCard {
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.update_title, release.version)) },
-                    supportingContent = { Text(stringResource(R.string.update_body)) },
+                    supportingContent = {
+                        Column {
+                            Text(body)
+                            (fetch as? Fetch.Downloading)?.let {
+                                androidx.compose.material3.LinearProgressIndicator(progress = { it.progress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                            }
+                        }
+                    },
                     leadingContent = { Icon(Icons.Filled.Info, null) },
                     trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
                     colors = clearItem(),
-                    modifier = Modifier.clickable {
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(release.page))) }
-                    },
+                    modifier = Modifier.clickable { start() },
                 )
             }
         }
@@ -384,7 +439,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun GroupCard(content: @Composable () -> Unit) {
+    private fun GroupCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             shape = MaterialTheme.shapes.extraLarge,
@@ -1048,11 +1103,15 @@ If you call the address with your own HTTP client, send a User-Agent header that
 
     /** One line saying what the owner's app rule lets agents do. */
     @Composable
-    private fun policySummary(mode: AppPolicy.Mode, blocked: Set<String>, allowed: Set<String>): String = when {
-        mode == AppPolicy.Mode.BLOCK && blocked.isEmpty() -> stringResource(R.string.apps_policy_all)
-        mode == AppPolicy.Mode.BLOCK -> stringResource(R.string.apps_policy_blocked, blocked.size)
-        allowed.isEmpty() -> stringResource(R.string.apps_policy_none)
-        else -> stringResource(R.string.apps_policy_allowed, allowed.size)
+    private fun policySummary(mode: AppPolicy.Mode, blocked: Set<String>, allowed: Set<String>, installed: Set<String>): String {
+        // The block list holds risky apps that may not be installed; count only the ones on this phone.
+        val closed = blocked.count { it in installed }
+        return when {
+            mode == AppPolicy.Mode.BLOCK && closed == 0 -> stringResource(R.string.apps_policy_all)
+            mode == AppPolicy.Mode.BLOCK -> stringResource(R.string.apps_policy_blocked, closed)
+            allowed.isEmpty() -> stringResource(R.string.apps_policy_none)
+            else -> stringResource(R.string.apps_policy_allowed, allowed.size)
+        }
     }
 
     /**
@@ -1109,6 +1168,9 @@ If you call the address with your own HTTP client, send a User-Agent header that
                                 Column {
                                     Text(label, style = MaterialTheme.typography.bodyMedium)
                                     Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (m == AppPolicy.Mode.BLOCK && pkg in RiskyApps.PACKAGES) {
+                                        Text(stringResource(R.string.apps_policy_risky), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                    }
                                 }
                             }
                         }
@@ -1138,6 +1200,7 @@ If you call the address with your own HTTP client, send a User-Agent header that
         var policyBlocked by remember { mutableStateOf(app.phone.appPolicy.blocked) }
         var policyAllowed by remember { mutableStateOf(app.phone.appPolicy.allowed) }
         var policyDialog by remember { mutableStateOf(false) }
+        val installedApps = remember(policyDialog) { app.phone.launchableApps().map { it.second }.toSet() }
         fun setTracing(on: Boolean) {
             tracing = on
             app.traces.setEnabled(on)
@@ -1178,7 +1241,7 @@ If you call the address with your own HTTP client, send a User-Agent header that
             )
             ListItem(
                 headlineContent = { Text(stringResource(R.string.apps_policy_title)) },
-                supportingContent = { Text(policySummary(policyMode, policyBlocked, policyAllowed)) },
+                supportingContent = { Text(policySummary(policyMode, policyBlocked, policyAllowed, installedApps)) },
                 leadingContent = { Icon(AppIcons.Smartphone, null) },
                 trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
                 colors = clearItem(),

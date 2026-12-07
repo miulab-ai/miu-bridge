@@ -43,6 +43,7 @@ object HelperMain {
             exitProcess(1)
         }
         val host = HelperHost(Handler(Looper.getMainLooper()), System.getenv("CLASSPATH").orEmpty())
+        host.cast.listen()
         Thread({ acceptLoop(server, secret.toByteArray(), host) }, "pb-accept").start()
         Log.i(TAG, "helper listening (pid ${android.os.Process.myPid()})")
         Looper.loop()

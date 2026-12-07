@@ -112,9 +112,14 @@ data class UiSnapshot(
  * Renders windows as one line per meaningful node: `[e3] button "OK" @540,1620 #ok_btn (disabled)`.
  * Invisible subtrees and empty containers are skipped. A clickable container without its own text
  * is labelled with its descendants' texts, and those plain text descendants are then not repeated.
+ * A label is cut at [MAX_LABEL] characters, so a screen of buttons stays short. Plain text that is
+ * not something to tap (the body of a post, a message, an article paragraph) is what the reader came
+ * for: it is given whole up to [MAX_TEXT], within [TEXT_BUDGET] characters for one screen.
  */
 object SnapshotFormatter {
     private const val MAX_LABEL = 80
+    private const val MAX_TEXT = 4000
+    private const val TEXT_BUDGET = 12000
 
     fun format(
         header: String, packageName: String?, windows: List<UiWindow>, width: Int, height: Int, maxLines: Int = 300,
@@ -124,13 +129,15 @@ object SnapshotFormatter {
         val refs = LinkedHashMap<String, UiRef>()
         var omitted = 0
         var busy = false
+        var budget = TEXT_BUDGET
 
         fun visit(node: UiNode, depth: Int, covered: Boolean) {
             if (!node.visible) return
             val hasArea = node.right > node.left && node.bottom > node.top
             if (hasArea && node.className.endsWith("ProgressBar")) busy = true
-            val own = label(node)
             val actionable = node.clickable || node.longClickable || node.checkable
+            val reading = !actionable && !node.editable && !covered
+            val own = label(node, if (reading) minOf(MAX_TEXT, maxOf(MAX_LABEL, budget)) else MAX_LABEL)
             val interactive = actionable || node.editable || node.scrollable
             val show = hasArea && (interactive || (own != null && !covered))
             var childDepth = depth
@@ -144,6 +151,7 @@ object SnapshotFormatter {
                     val x = (maxOf(node.left, 0) + minOf(node.right, width)) / 2
                     val y = (maxOf(node.top, 0) + minOf(node.bottom, height)) / 2
                     val name = own ?: borrowed
+                    if (reading && own != null && own.length > MAX_LABEL) budget -= own.length
                     val id = node.viewId?.substringAfter(":id/")?.takeIf { it.isNotBlank() }
                     refs[ref] = UiRef(x, y, node.handle, role(node), name, id, node.enabled)
                     lines += line(node, ref, depth, name, x, y)
@@ -183,10 +191,10 @@ object SnapshotFormatter {
         if (flags.isNotEmpty()) append(" (").append(flags.joinToString(", ")).append(')')
     }
 
-    private fun label(n: UiNode): String? {
+    private fun label(n: UiNode, max: Int = MAX_LABEL): String? {
         if (n.password && !n.text.isNullOrEmpty()) return "••••"
-        val t = n.text?.let(::clean)?.takeIf { it.isNotEmpty() && it != n.hint?.let(::clean) }
-        return t ?: n.desc?.let(::clean)?.takeIf { it.isNotEmpty() }
+        val t = n.text?.let { clean(it, max) }?.takeIf { it.isNotEmpty() && it != n.hint?.let(::clean) }
+        return t ?: n.desc?.let { clean(it, max) }?.takeIf { it.isNotEmpty() }
     }
 
     /** Texts of plain (non-interactive) visible descendants, for labelling a clickable container. */
@@ -218,7 +226,8 @@ object SnapshotFormatter {
         }
     }
 
-    private fun clean(s: CharSequence): String = truncate(s.toString().replace(Regex("\\s+"), " ").replace('"', '\'').trim())
+    private fun clean(s: CharSequence, max: Int = MAX_LABEL): String =
+        truncate(s.toString().replace(Regex("\\s+"), " ").replace('"', '\'').trim(), max)
 
-    private fun truncate(s: String) = if (s.length > MAX_LABEL) s.take(MAX_LABEL - 1) + "…" else s
+    private fun truncate(s: String, max: Int = MAX_LABEL) = if (s.length > max) s.take(max - 1) + "…" else s
 }

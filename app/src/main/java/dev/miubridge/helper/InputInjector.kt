@@ -42,12 +42,30 @@ internal class InputInjector {
         touch(display, down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x2.toFloat(), y2.toFloat())
     }
 
-    fun key(display: Int, code: Int) {
+    fun key(display: Int, code: Int, meta: Int = 0) {
         val now = SystemClock.uptimeMillis()
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            val event = KeyEvent(now, SystemClock.uptimeMillis(), action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+            val event = KeyEvent(now, SystemClock.uptimeMillis(), action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
             send(event, display)
         }
+    }
+
+    // A finger driven by someone watching the display (Cast): it goes down, moves and comes up as theirs does.
+    private var fingerDown = 0L
+
+    fun fingerDown(display: Int, x: Float, y: Float) {
+        fingerDown = SystemClock.uptimeMillis()
+        touch(display, fingerDown, fingerDown, MotionEvent.ACTION_DOWN, x, y)
+    }
+
+    fun fingerMove(display: Int, x: Float, y: Float) {
+        if (fingerDown != 0L) touch(display, fingerDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, x, y)
+    }
+
+    fun fingerUp(display: Int, x: Float, y: Float) {
+        if (fingerDown == 0L) return
+        touch(display, fingerDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y)
+        fingerDown = 0L
     }
 
     private fun press(display: Int, x: Int, y: Int, holdMs: Long) {
