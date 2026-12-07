@@ -1,0 +1,18 @@
+{
+  "name": "miu-bridge-harmony-host",
+  "private": true,
+  "type": "module",
+  "description": "Runs the Miu Bridge phone tools for HarmonyOS phones, whose own process is only a shell.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "quickjs-emscripten": "0.31.0",
+    "ws": "8.18.3"
+  },
+  "version": "0.1.0"
+}

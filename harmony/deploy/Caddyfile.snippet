@@ -1,0 +1,16 @@
+# In the site block for the relay's domain, ahead of the relay's own reverse_proxy:
+# /hm/* goes to the HarmonyOS host, including the daemons' upgraded links (Upgrade: miu-line),
+# which Caddy passes through as plain byte streams.
+phone.jinshang.ai, hk.jinshang.ai {
+	handle /hm/* {
+		reverse_proxy 127.0.0.1:8789
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8787 {
+			# A tool call can wait for the phone s owner, so do not cut a quiet answer short.
+			transport http {
+				response_header_timeout 11m
+			}
+		}
+	}
+}

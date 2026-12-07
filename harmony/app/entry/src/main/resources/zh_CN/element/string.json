@@ -1,0 +1,192 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "Miu Bridge"
+    },
+    {
+      "name": "module_desc",
+      "value": "让 AI agent 使用这台手机上的应用"
+    },
+    {
+      "name": "tagline",
+      "value": "让 AI agent 在你的屏幕上使用这台手机的应用。"
+    },
+    {
+      "name": "status_online",
+      "value": "已就绪：agent 可以使用这台手机"
+    },
+    {
+      "name": "status_offline",
+      "value": "未连接"
+    },
+    {
+      "name": "status_working",
+      "value": "正在连接…"
+    },
+    {
+      "name": "status_setup",
+      "value": "完成下面的步骤"
+    },
+    {
+      "name": "section_setup",
+      "value": "设置"
+    },
+    {
+      "name": "step_debugging",
+      "value": "无线调试"
+    },
+    {
+      "name": "step_debugging_body",
+      "value": "设置 › 系统 › 开发者选项 › 打开「无线调试」。没有开发者选项的话，先到 设置 › 关于手机，连续点「版本号」7 次。"
+    },
+    {
+      "name": "step_debugging_fail",
+      "value": "没找到。请打开无线调试后重试。"
+    },
+    {
+      "name": "step_permit",
+      "value": "允许调试"
+    },
+    {
+      "name": "step_permit_body",
+      "value": "第一次会弹出「是否允许调试」的对话框，请选「始终允许」。"
+    },
+    {
+      "name": "step_permit_wait",
+      "value": "请在对话框里选「始终允许」"
+    },
+    {
+      "name": "step_permit_fail",
+      "value": "没有获得允许。请重试，并选「始终允许」。"
+    },
+    {
+      "name": "step_pairing",
+      "value": "与服务器配对"
+    },
+    {
+      "name": "step_pairing_body",
+      "value": "给这台手机一个 agent 在任何地方都能访问的地址。"
+    },
+    {
+      "name": "step_daemon",
+      "value": "后台服务"
+    },
+    {
+      "name": "step_daemon_body",
+      "value": "离开应用后也会继续运行，直到手机重启。"
+    },
+    {
+      "name": "step_daemon_linking",
+      "value": "正在连接服务器…"
+    },
+    {
+      "name": "step_daemon_offline",
+      "value": "没有连上服务器。请重新打开应用或重试。"
+    },
+    {
+      "name": "retry",
+      "value": "重试"
+    },
+    {
+      "name": "section_connect",
+      "value": "连接 agent"
+    },
+    {
+      "name": "connect_body",
+      "value": "任何设备上的 agent 都能用：Claude Code、Codex 等。把完整说明发给 agent，里面有地址、令牌和用法。"
+    },
+    {
+      "name": "connect_copy_guide",
+      "value": "复制完整说明"
+    },
+    {
+      "name": "connect_address",
+      "value": "地址"
+    },
+    {
+      "name": "connect_token",
+      "value": "令牌"
+    },
+    {
+      "name": "connect_warning",
+      "value": "令牌相当于这台手机的钥匙，只给你信任的 agent。"
+    },
+    {
+      "name": "connect_new_token",
+      "value": "换一个令牌"
+    },
+    {
+      "name": "connect_new_token_done",
+      "value": "已换新令牌，旧令牌已失效。"
+    },
+    {
+      "name": "copied",
+      "value": "已复制"
+    },
+    {
+      "name": "section_notes",
+      "value": "须知"
+    },
+    {
+      "name": "note_screen",
+      "value": "agent 操作的是你正在用的屏幕：屏幕要亮着并解锁，它做的每一步你都看得到。agent 不能替你解锁。"
+    },
+    {
+      "name": "note_restart",
+      "value": "手机重启后，需要打开一次 Miu Bridge。"
+    },
+    {
+      "name": "note_handoff",
+      "value": "遇到付款、登录或验证时，agent 会把屏幕交给你，等你告诉它完成后再继续。"
+    },
+    {
+      "name": "handed_off",
+      "value": "agent 把屏幕交给你了，完成后告诉它。"
+    },
+    {
+      "name": "section_apps",
+      "value": "不让 agent 用的应用"
+    },
+    {
+      "name": "apps_body",
+      "value": "agent 不能打开这些应用，也不能在里面操作。"
+    },
+    {
+      "name": "apps_edit",
+      "value": "选择应用"
+    },
+    {
+      "name": "apps_none",
+      "value": "无"
+    },
+    {
+      "name": "apps_save",
+      "value": "保存"
+    },
+    {
+      "name": "apps_loading",
+      "value": "正在读取应用列表…"
+    },
+    {
+      "name": "apps_count",
+      "value": "%d 个应用"
+    },
+    {
+      "name": "stop",
+      "value": "停止服务"
+    },
+    {
+      "name": "stop_body",
+      "value": "在你再次打开 Miu Bridge 之前，agent 都连不上这台手机。"
+    },
+    {
+      "name": "log",
+      "value": "日志"
+    },
+    {
+      "name": "server",
+      "value": "服务器"
+    }
+  ]
+}
