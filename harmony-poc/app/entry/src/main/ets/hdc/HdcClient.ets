@@ -225,7 +225,6 @@ export class HdcClient {
       this.log('socket error ' + JSON.stringify(e));
       this.wake();
     });
-    await this.sock.bind({ address: '127.0.0.1', port: 0, family: 1 });
     await this.sock.connect({ address: { address: '127.0.0.1', port: port, family: 1 }, timeout: 8000 });
     this.log('TCP connected to 127.0.0.1:' + port);
   }

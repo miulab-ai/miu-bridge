@@ -12,12 +12,27 @@ struct Index {
   @State cmd: string = 'echo ok; id; uitest dumpLayout -p /data/local/tmp/poc.json; ls -l /data/local/tmp/poc.json';
   @State logText: string = '';
   @State busy: boolean = false;
+  @StorageProp('autoSeq') @Watch('onAuto') autoSeq: number = 0;
   private startedAt: number = Date.now();
   private scroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
     const p = this.prefs();
     this.port = p.getSync('port', '') as string;
+    if (this.autoSeq) {
+      this.onAuto();
+    }
+  }
+
+  onAuto(): void {
+    this.port = AppStorage.get<string>('autoPort') ?? this.port;
+    const c = AppStorage.get<string>('autoCmd') ?? '';
+    if (c.length > 0) {
+      this.cmd = c;
+    }
+    if (!this.busy) {
+      this.run();
+    }
   }
 
   private prefs(): preferences.Preferences {
@@ -58,6 +73,14 @@ struct Index {
       await client.exec(this.cmd, (s: string) => {
         this.logText += s;
       });
+      // Background-survival probe: keep the session and run `date` every N seconds.
+      const loop = AppStorage.get<number>('autoLoop') ?? 0;
+      for (let i = 1; loop > 0; i++) {
+        await new Promise<void>((r) => setTimeout(r, loop * 1000));
+        await client.exec('echo tick ' + i + ' $(date +%T)', (s: string) => {
+          this.log('out ' + s.trim());
+        });
+      }
     } catch (e) {
       this.log('ERROR ' + (e instanceof Error ? e.message : JSON.stringify(e)));
     } finally {

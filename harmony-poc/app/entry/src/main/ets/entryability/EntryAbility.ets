@@ -5,6 +5,24 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, 'HDCPOC', 'onCreate');
+    EntryAbility.takeWant(want);
+  }
+
+  onNewWant(want: Want): void {
+    EntryAbility.takeWant(want);
+  }
+
+  // `aa start -b dev.miubridge.hdcpoc -a EntryAbility --ps port 33795 [--ps cmd "..."]` fills the form and runs it.
+  static takeWant(want: Want): void {
+    const p = want.parameters?.['port'];
+    if (p !== undefined) {
+      AppStorage.setOrCreate('autoPort', String(p));
+      const c = want.parameters?.['cmd'];
+      AppStorage.setOrCreate('autoCmd', c !== undefined ? String(c) : '');
+      const l = want.parameters?.['loop'];
+      AppStorage.setOrCreate('autoLoop', l !== undefined ? Number(l) : 0);
+      AppStorage.setOrCreate('autoSeq', Date.now());
+    }
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

@@ -56,6 +56,40 @@ ok
 
 （用的是 Mac 上 hdc 已授权的 `~/.harmony/hdckey`，所以没有弹框。）
 
-### 2. 手机上的应用
+### 2. 手机上的应用（2026-12-07，真机）：成功
 
-见下文“真机记录”。
+**结论：能。** 普通第三方 HarmonyOS 应用（只申请了 `ohos.permission.INTERNET`）可以用 TCPSocket 连上 `127.0.0.1:<无线调试端口>`，完成 HDC 握手，以 `uid=2000(shell)` 执行命令，`uitest dumpLayout` 也能用。
+
+| 要记录的事 | 结果 |
+|---|---|
+| 首次连接是否弹授权框 | 弹。hdcd 先回 `DAEMON_UNAUTH` + `[E000002]`，拉起 `hdcd_user_permit` 授权框；约 5 秒后用户确认，握手继续，拿到 `SUCCESS`。 |
+| 授权后是否记住 | 记住（当时选的是“始终允许”）。第二次连接直接走 公钥 → 签名 → OK，不再弹框。密钥存在应用自己的 preferences 里，卸载应用会丢，届时需要重新授权。 |
+| 执行命令 | 成功：`echo ok`、`id`（`uid=2000(shell) ... context=u:r:sh:s0`）、`uitest dumpLayout -p /data/local/tmp/poc.json`（58520 字节）。单条命令往返约 50–100 ms。 |
+| 退后台多久被挂起/杀死 | **约 5 秒内就被冻结**：15:51:11 进后台，原定 15:51:16 的 tick 没出现。6 分钟后进程仍在（没被杀）。15:57:37 切回前台，循环立刻恢复，**同一条 hdc 连接仍然可用**（hdcd 没因心跳超时断开）。 |
+
+截图：[evidence-first-run.png](evidence-first-run.png)（首次运行：授权等待 → AUTH OK → 命令输出）。
+
+注意事项：
+- 第一次用 `uitest uiInput inputText` 往数字输入框里填端口，只进去了一个字符，连接报 `2301115 Operation in progress`（也去掉了多余的 `bind`）。现在可以从启动参数传端口：
+  `hdc shell aa start -b dev.miubridge.hdcpoc -a EntryAbility --ps port <端口> [--ps cmd '...'] [--ps loop <秒>]`。
+- 端口每次重开无线调试都会变，应用目前要手动填。
+- 无线调试 / 开发者模式关掉后 hdcd 不在，应用也就没法用（例如为了汇丰关掉开发者模式时）。
+
+### 对“鸿蒙版 Miu Bridge”的含义
+
+- 能力上可行：应用自己就能拿到 shell 身份，用 uitest 读界面、注入输入、截图，不需要电脑。
+- 最大的障碍是**后台冻结**：普通应用进后台约 5 秒就被冻结，没法常驻接 Claude 的请求。后续要看：长时任务（`backgroundTaskManager.startBackgroundRunning`，比如数据传输/音频类型）、前台服务式的实况窗/通知，或者在 shell 侧常驻一个进程（例如用 hdc 起一个 `uitest` 守护或自己的二进制）由应用转发。
+- 端口发现：可以考虑扫描本机端口（只扫 127.0.0.1，不扫局域网），或者在 shell 侧把端口写到应用可读的位置。
+
+### 复现
+
+```bash
+# 编译（DevEco Studio 已装在 /Applications，签名在 DevEco 里自动生成，存在 app/.sign 和 ~/.ohos/config，不进 git）
+cd harmony-poc/app
+C=/Applications/DevEco-Studio.app/Contents
+DEVECO_SDK_HOME=$C/sdk PATH=$C/tools/node/bin:$C/tools/hvigor/bin:$PATH \
+  hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+hdc install -r entry/build/default/outputs/default/entry-default-signed.hap
+hdc shell aa start -b dev.miubridge.hdcpoc -a EntryAbility --ps port <端口>
+hdc shell "hilog -x | grep HDCPOC"
+```
