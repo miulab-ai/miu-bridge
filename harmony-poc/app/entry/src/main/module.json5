@@ -18,9 +18,10 @@
         "startWindowIcon": "$media:app_icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        "backgroundModes": ["dataTransfer", "location", "audioPlayback"],
         "skills": [ { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] } ]
       }
     ],
-    "requestPermissions": [ { "name": "ohos.permission.INTERNET" } ]
+    "requestPermissions": [ { "name": "ohos.permission.INTERNET" }, { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" } ]
   }
 }

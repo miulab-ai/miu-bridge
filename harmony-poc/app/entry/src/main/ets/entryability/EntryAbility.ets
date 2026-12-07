@@ -21,6 +21,8 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('autoCmd', c !== undefined ? String(c) : '');
       const l = want.parameters?.['loop'];
       AppStorage.setOrCreate('autoLoop', l !== undefined ? Number(l) : 0);
+      const b = want.parameters?.['bg'];
+      AppStorage.setOrCreate('autoBg', b !== undefined ? String(b) : '');
       AppStorage.setOrCreate('autoSeq', Date.now());
     }
   }

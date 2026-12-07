@@ -4,6 +4,7 @@ import { socket } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 
 const CMD_KERNEL_HANDSHAKE = 1;
 const CMD_KERNEL_CHANNEL_CLOSE = 2;
@@ -319,4 +320,83 @@ export class HdcClient {
       // ignore
     }
   }
+}
+
+// ---------- port discovery ----------
+// hdcd's wireless-debugging port changes every time it is switched on. Find it on loopback:
+// 1) LISTEN sockets from /proc/net/tcp{,6} if the sandbox lets us read them, else 2) a connect scan.
+// A port counts only if it answers our AUTH_NONE handshake with an "HW" packet.
+function listeningPortsFromProc(): number[] {
+  const out: number[] = [];
+  for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    try {
+      const text = fs.readTextSync(f);
+      for (const line of text.split('\n').slice(1)) {
+        const cols = line.trim().split(/\s+/);
+        if (cols.length > 3 && cols[3] === '0A') {
+          const port = parseInt(cols[1].split(':')[1], 16);
+          if (!out.includes(port)) {
+            out.push(port);
+          }
+        }
+      }
+    } catch (e) {
+      // not readable from the app sandbox
+    }
+  }
+  return out;
+}
+
+async function probe(port: number, timeoutMs: number): Promise<boolean> {
+  const s = socket.constructTCPSocketInstance();
+  let got: Uint8Array = new Uint8Array(0);
+  try {
+    await s.connect({ address: { address: '127.0.0.1', port: port, family: 1 }, timeout: timeoutMs });
+    const answered = new Promise<boolean>((resolve) => {
+      s.on('message', (v: socket.SocketMessageInfo) => {
+        got = concat(got, new Uint8Array(v.message));
+        if (got.length >= 2) {
+          resolve(got[0] === 0x48 && got[1] === 0x57);
+        }
+      });
+      setTimeout(() => resolve(false), timeoutMs);
+    });
+    await s.send({ data: packet(0, CMD_KERNEL_HANDSHAKE,
+      handshake(AUTH_NONE, 1, '127.0.0.1', tlv('authtype', '1'))).buffer });
+    return await answered;
+  } catch (e) {
+    return false;
+  } finally {
+    try {
+      await s.close();
+    } catch (e) {
+      // ignore
+    }
+  }
+}
+
+export async function discoverPort(log: Logger): Promise<number> {
+  const listening = listeningPortsFromProc();
+  log('/proc/net/tcp: ' + (listening.length > 0 ? listening.length + ' listening ports' : 'not readable'));
+  for (const p of listening) {
+    if (await probe(p, 800)) {
+      return p;
+    }
+  }
+  const t0 = Date.now();
+  const batch = 256;
+  for (let start = 1024; start <= 65535; start += batch) {
+    const ports: number[] = [];
+    for (let p = start; p < Math.min(start + batch, 65536); p++) {
+      ports.push(p);
+    }
+    const res = await Promise.all(ports.map((p) => probe(p, 400)));
+    const i = res.indexOf(true);
+    if (i >= 0) {
+      log('scan found ' + ports[i] + ' in ' + (Date.now() - t0) + ' ms');
+      return ports[i];
+    }
+  }
+  log('scan found nothing in ' + (Date.now() - t0) + ' ms');
+  return -1;
 }
