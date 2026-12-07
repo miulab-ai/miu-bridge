@@ -1,0 +1,14 @@
+{
+  "color": [
+    { "name": "start_window_background", "value": "#FFFFFF" },
+    { "name": "bg", "value": "#F4F3EF" },
+    { "name": "card", "value": "#FFFFFF" },
+    { "name": "text", "value": "#1C1B19" },
+    { "name": "muted", "value": "#6B6862" },
+    { "name": "accent", "value": "#2F6B4F" },
+    { "name": "accent_soft", "value": "#E3EFE8" },
+    { "name": "warn", "value": "#B4532A" },
+    { "name": "warn_soft", "value": "#F7E6DC" },
+    { "name": "line", "value": "#E4E1DA" }
+  ]
+}

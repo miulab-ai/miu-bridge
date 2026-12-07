@@ -1,0 +1,13 @@
+node_modules/
+app/.sign/
+app/.hvigor/
+app/.idea/
+app/oh_modules/
+app/entry/build/
+app/build/
+app/local.properties
+*.db
+*.db-shm
+*.db-wal
+app/.build-profile.orig
+app/entry/src/main/resources/rawfile/

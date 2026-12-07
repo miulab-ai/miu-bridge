@@ -1,0 +1,26 @@
+# /etc/systemd/system/miu-harmony.service
+[Unit]
+Description=Miu Bridge for HarmonyOS phones
+After=network-online.target miu-relay.service
+Wants=network-online.target
+
+[Service]
+User=miu-harmony
+WorkingDirectory=/opt/miu-harmony/host
+Environment=PORT=8789
+Environment=DATA_DIR=/var/lib/miu-harmony
+Environment=RELAY_URL=http://127.0.0.1:8787
+Environment=PUBLIC_ORIGIN=https://hk.jinshang.ai
+Environment=NODE_NO_WARNINGS=1
+ExecStart=/usr/bin/node server.mjs
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/miu-harmony
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,192 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "Miu Bridge"
+    },
+    {
+      "name": "module_desc",
+      "value": "Lets AI agents use the apps on this phone"
+    },
+    {
+      "name": "tagline",
+      "value": "Let AI agents use the apps on this phone, on your own screen."
+    },
+    {
+      "name": "status_online",
+      "value": "Ready: agents can use this phone"
+    },
+    {
+      "name": "status_offline",
+      "value": "Not connected"
+    },
+    {
+      "name": "status_working",
+      "value": "Connecting…"
+    },
+    {
+      "name": "status_setup",
+      "value": "Finish the steps below"
+    },
+    {
+      "name": "section_setup",
+      "value": "Setup"
+    },
+    {
+      "name": "step_debugging",
+      "value": "Wireless debugging"
+    },
+    {
+      "name": "step_debugging_body",
+      "value": "Settings › System › Developer options › Wireless debugging. If Developer options is missing, tap the build number in Settings › About phone 7 times."
+    },
+    {
+      "name": "step_debugging_fail",
+      "value": "Not found. Turn on wireless debugging, then try again."
+    },
+    {
+      "name": "step_permit",
+      "value": "Allow debugging"
+    },
+    {
+      "name": "step_permit_body",
+      "value": "The first time, a dialog asks whether to allow debugging. Choose Always allow."
+    },
+    {
+      "name": "step_permit_wait",
+      "value": "Choose Always allow in the dialog"
+    },
+    {
+      "name": "step_permit_fail",
+      "value": "Not allowed. Try again and choose Always allow."
+    },
+    {
+      "name": "step_pairing",
+      "value": "Pair with the server"
+    },
+    {
+      "name": "step_pairing_body",
+      "value": "Gives this phone an address agents can reach from anywhere."
+    },
+    {
+      "name": "step_daemon",
+      "value": "Background service"
+    },
+    {
+      "name": "step_daemon_body",
+      "value": "Keeps running after you leave the app, until the phone restarts."
+    },
+    {
+      "name": "step_daemon_linking",
+      "value": "Connecting to the server…"
+    },
+    {
+      "name": "step_daemon_offline",
+      "value": "Not connected to the server. Open the app again, or try again."
+    },
+    {
+      "name": "retry",
+      "value": "Try again"
+    },
+    {
+      "name": "section_connect",
+      "value": "Connect an agent"
+    },
+    {
+      "name": "connect_body",
+      "value": "Works with agents on any device: Claude Code, Codex and others. Send the full instructions to the agent: they hold the address, the token and how to use them."
+    },
+    {
+      "name": "connect_copy_guide",
+      "value": "Copy full instructions"
+    },
+    {
+      "name": "connect_address",
+      "value": "Address"
+    },
+    {
+      "name": "connect_token",
+      "value": "Token"
+    },
+    {
+      "name": "connect_warning",
+      "value": "The token is the key to this phone. Give it only to agents you trust."
+    },
+    {
+      "name": "connect_new_token",
+      "value": "New token"
+    },
+    {
+      "name": "connect_new_token_done",
+      "value": "New token made; the old one no longer works."
+    },
+    {
+      "name": "copied",
+      "value": "Copied"
+    },
+    {
+      "name": "section_notes",
+      "value": "Good to know"
+    },
+    {
+      "name": "note_screen",
+      "value": "Agents work on your own screen. It has to be on and unlocked, and you see everything they do. They cannot unlock the phone."
+    },
+    {
+      "name": "note_restart",
+      "value": "After the phone restarts, open Miu Bridge once."
+    },
+    {
+      "name": "note_handoff",
+      "value": "For a payment, a sign-in or a verification, the agent hands the screen to you and waits until you tell it you are done."
+    },
+    {
+      "name": "handed_off",
+      "value": "An agent handed the screen to you. Tell it when you are done."
+    },
+    {
+      "name": "section_apps",
+      "value": "Apps closed to agents"
+    },
+    {
+      "name": "apps_body",
+      "value": "Agents cannot open these apps or act in them."
+    },
+    {
+      "name": "apps_edit",
+      "value": "Choose apps"
+    },
+    {
+      "name": "apps_none",
+      "value": "None"
+    },
+    {
+      "name": "apps_save",
+      "value": "Save"
+    },
+    {
+      "name": "apps_loading",
+      "value": "Reading the app list…"
+    },
+    {
+      "name": "apps_count",
+      "value": "%d apps"
+    },
+    {
+      "name": "stop",
+      "value": "Stop the service"
+    },
+    {
+      "name": "stop_body",
+      "value": "Agents cannot reach the phone until you open Miu Bridge again."
+    },
+    {
+      "name": "log",
+      "value": "Log"
+    },
+    {
+      "name": "server",
+      "value": "Server"
+    }
+  ]
+}
