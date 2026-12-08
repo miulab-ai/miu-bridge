@@ -52,6 +52,10 @@ data class PhoneState(
  * Drives apps on a background virtual display: starts the shell-user helper through local adb,
  * keeps one authenticated connection to it, and reads the display through [ScreenReaderService].
  */
+
+/** Packages whose text fields phone_type never writes to by guess: the lock screen and the system's own. */
+private val SYSTEM_EDITORS = setOf("com.android.systemui", "android", "com.android.settings", "com.miui.securitycenter", "com.miui.securityinputmethod")
+
 class PhoneController(private val context: Context) : CommandHandler {
     private val _state = MutableStateFlow(PhoneState())
     val state: StateFlow<PhoneState> = _state
@@ -518,12 +522,16 @@ class PhoneController(private val context: Context) : CommandHandler {
                     it.call("paste", JSONObject().put("text", text))
                 }
             }
+            // A screen that shows no element tree (a map, a canvas, a web view) names no app; then the app
+            // the keyboard is attached to is taken, unless it is the system's (the lock screen's PIN field
+            // is) or one agents are kept out of: while locked, the main display shows only the lock screen.
             val pkg = svc?.topPackage(s.id) ?: lastSnapshot?.packageName
+                ?: svc?.editorPackage()?.takeIf { it !in SYSTEM_EDITORS && it != context.packageName && appPolicy.allows(it) }
             if (pkg != null && svc != null && withContext(Dispatchers.IO) { svc.typeAsKeyboard(pkg, text) }) {
                 settle()
                 return CommandResult.Ok(snapshot("typed ${text.length} characters into the focused field; check with phone_screenshot"))
             }
-            throw BadRequest("no input field has focus; tap the field first, then send the text again", "not_actionable")
+            throw BadRequest("no input field has focus${if (svc?.editorPackage() == null) "" else " in this app"}; tap the field first, then send the text again", "not_actionable")
         }
         val ok = withContext(Dispatchers.IO) { ScreenReaderService.setText(node, text) }
         if (!ok) throw BadRequest("could not set text (the element is not an editable field, or the app refused)")

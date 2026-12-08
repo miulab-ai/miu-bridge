@@ -63,6 +63,13 @@ class ScreenReaderService : AccessibilityService() {
      * nor the field in the element tree (which some apps keep empty). False when no field of [pkg] is
      * taking input, or before Android 13.
      */
+    /** The app whose text field the keyboard is attached to now, if any. */
+    fun editorPackage(): String? {
+        if (android.os.Build.VERSION.SDK_INT < 33) return null
+        val method = inputMethod ?: return null
+        return if (method.currentInputStarted) method.currentInputEditorInfo?.packageName else null
+    }
+
     fun typeAsKeyboard(pkg: String, text: String): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 33) return false
         val method = inputMethod ?: return false
