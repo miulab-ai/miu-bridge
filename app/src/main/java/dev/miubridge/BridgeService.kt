@@ -34,7 +34,9 @@ class BridgeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_TICK) {
+        // The tick can be what brings a crashed or killed process back, before the system's own
+        // restart: then it must start the server too, or the service runs with nothing listening.
+        if (intent?.action == ACTION_TICK && (server != null || !wanted(this))) {
             // Awake long enough for the relay link to notice it has gone quiet and reconnect.
             Awake.touch(20_000)
             scheduleTick()

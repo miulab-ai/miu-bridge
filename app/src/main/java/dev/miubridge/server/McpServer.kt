@@ -65,7 +65,9 @@ class McpServer(
                 socket = server
                 while (isActive) {
                     val client = try { server.accept() } catch (e: Exception) { break }
-                    launch { serve(client) }
+                    // A caller that hangs up before its answer is written (a daemon restart cutting a
+                    // long poll) makes the write throw: that ends this connection, not the app.
+                    launch { try { serve(client) } catch (e: java.io.IOException) {} }
                 }
                 runCatching { server.close() }
                 if (isActive) delay(1_000)
