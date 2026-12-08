@@ -38,6 +38,25 @@ class BridgeTools(private val context: android.content.Context, private val phon
         ),
     )
 
+    private val notificationSpec = CommandSpec(
+        "The phone's notifications since you last asked, oldest first, kept on the phone until read: which app, title, " +
+            "text, when (posted_at, ms since 1970). Pass `after` the largest seq you have handled and the `boot` you were " +
+            "given; what you have handled is then dropped. A different boot means the list started over: take it from the " +
+            "start. `update` marks a notification posted again with new words (it replaces the one not yet read); `ongoing` " +
+            "marks one the app keeps up (a download, a ride, music). Left out: Miu Bridge's own, group summaries, ones with " +
+            "no words, and a repeat with the same words. One notification is given at most once a minute; faster updates " +
+            "wait (`held`) and its latest words come then. `dropped` counts ones lost because more than " +
+            "${dev.miubridge.phone.NotificationQueue.CAP} were waiting. `access` false: the owner has not granted Miu Bridge " +
+            "notification access, and nothing is recorded. Does not touch the screen.",
+        optional = mapOf(
+            "after" to Param("integer", "The largest seq already handled; 0 or left out for everything waiting."),
+            "boot" to Param("string", "The boot from your last answer."),
+            "wait_ms" to Param("integer", "If nothing is waiting, wait up to this long for one (at most 25000)."),
+        ),
+        timeoutMs = 35_000,
+        exclusive = false,
+    )
+
     /** Set by the app; the feedback tool exists only while it is open. */
     var feedback: FeedbackBox? = null
     private val feedbackOpen get() = feedback?.open == true
@@ -53,7 +72,7 @@ class BridgeTools(private val context: android.content.Context, private val phon
         ),
     )
 
-    override fun specs(): Map<String, CommandSpec> = phone.specs() + skillSpecs + (ScriptRunner.TOOL to ScriptRunner.SPEC) +
+    override fun specs(): Map<String, CommandSpec> = phone.specs() + skillSpecs + (ScriptRunner.TOOL to ScriptRunner.SPEC) + (NOTIFICATIONS to notificationSpec) +
         (if (feedbackOpen) mapOf(FEEDBACK to feedbackSpec) else emptyMap())
 
     override fun guideMarkdown(): String = phone.guideMarkdown() + "\n\n" + ScriptRunner.GUIDE + "\n\n" + """
@@ -91,7 +110,8 @@ class BridgeTools(private val context: android.content.Context, private val phon
     override suspend fun invoke(name: String, params: JSONObject): CommandResult {
         val start = android.os.SystemClock.elapsedRealtime()
         val result = dispatch(name, params)
-        runCatching { onCall?.invoke(name, params, result, android.os.SystemClock.elapsedRealtime() - start) }
+        // Reading notifications is a reader polling, not an agent using the phone: not counted.
+        if (name != NOTIFICATIONS) runCatching { onCall?.invoke(name, params, result, android.os.SystemClock.elapsedRealtime() - start) }
         return result
     }
 
@@ -105,6 +125,8 @@ class BridgeTools(private val context: android.content.Context, private val phon
                 skills.learn(params.getString("name"), params.getString("fact"), params.optString("description").ifBlank { null },
                     params.optString("replaces").ifBlank { null })))
             "phone_skill_forget" -> CommandResult.Ok(JSONObject().put("done", skills.forget(params.getString("name"), params.getString("fact"))))
+            NOTIFICATIONS -> CommandResult.Ok(dev.miubridge.phone.NotificationQueue.get(context).take(context,
+                params.optLong("after", 0L), params.optString("boot"), params.optLong("wait_ms", 0L).coerceIn(0L, 25_000L)))
             FEEDBACK -> {
                 val box = feedback?.takeIf { it.open } ?: return CommandResult.Error("unknown command $name", "unknown_tool")
                 val expected = params.getString("expected").trim()
@@ -131,6 +153,7 @@ class BridgeTools(private val context: android.content.Context, private val phon
 
     private companion object {
         const val FEEDBACK = "phone_feedback"
+        const val NOTIFICATIONS = "phone_notifications"
         const val FEEDBACK_CHARS = 1000
         val FEEDBACK_GUIDE = """
             ## When a tool surprises you

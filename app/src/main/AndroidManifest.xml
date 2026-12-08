@@ -56,6 +56,16 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/a11y" />
         </service>
 
+        <service
+            android:name=".phone.NotificationReader"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <receiver android:name=".WirelessPairing$CodeReceiver" android:exported="false" />
 
         <receiver android:name=".server.Installer$StatusReceiver" android:exported="false" />

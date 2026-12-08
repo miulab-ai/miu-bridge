@@ -165,11 +165,12 @@ class McpServer(
         val requestId = args.optString("request_id").takeIf { it.isNotBlank() && it.length <= 100 }?.let { "$name:$it" }
         args.remove("request_id")
         spec.required.keys.firstOrNull { !args.has(it) }?.let { return toolError("missing argument: $it", "bad_request") }
-        // One call at a time: a repeat of a call still running waits here, then finds its answer.
+        // One call at a time: a repeat of a call still running waits here, then finds its answer. A call that only
+        // reads what the phone keeps (spec.exclusive false) runs beside them.
         val asked = SystemClock.elapsedRealtime()
-        return callLock.withLock {
+        return (if (spec.exclusive) callLock else Mutex()).withLock {
             val now = SystemClock.elapsedRealtime()
-            requestId?.let { answered[it] }?.takeIf { now - it.first < REMEMBER_MS }?.let {
+            requestId?.let { synchronized(answered) { answered[it] } }?.takeIf { now - it.first < REMEMBER_MS }?.let {
                 Log.i(TAG, "tool $name repeated; first answer returned")
                 return@withLock JSONObject(it.second.toString()).put("_meta", JSONObject().put("replayed", true))
             }
@@ -191,7 +192,7 @@ class McpServer(
                     }
                 })
             }
-            if (requestId != null) answered[requestId] = now to answer
+            if (requestId != null) synchronized(answered) { answered[requestId] = now to answer }
             // Durations only: how long it waited for the call before it, how long the tool took, and the tool's own parts.
             val timing = dev.miubridge.core.CallTiming.into(JSONObject().put("queued_ms", now - asked).put("tool_ms", SystemClock.elapsedRealtime() - now))
             JSONObject(answer.toString()).put("_meta", JSONObject().put("timing", timing))

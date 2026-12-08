@@ -11,6 +11,8 @@ data class CommandSpec(
     val required: Map<String, Param> = emptyMap(),
     val optional: Map<String, Param> = emptyMap(),
     val timeoutMs: Long = 30_000,
+    /** False for a call that only reads what the phone keeps and may wait: it runs beside the others instead of in turn. */
+    val exclusive: Boolean = true,
 )
 
 sealed class CommandResult {
