@@ -10,7 +10,7 @@
 // main(argv, { transport }) and carries the calls its own way (see Phone's `transport`).
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { Phone, PhoneError, Screen } from "./miu-bridge.mjs";
+import { Phone, PhoneError, Recording, Screen } from "./miu-bridge.mjs";
 
 const HELP = {
   "phone.status": "await phone.status() -> the phone's state without touching it: locked, ready, display size, app in front, restarted, version.",
@@ -25,18 +25,20 @@ const HELP = {
   "phone.type": "await phone.type(text, target?, { screenshot? }) -> Screen. Replaces the text of the input (the focused one, or target).",
   "phone.key": 'await phone.key("back" | "enter" | "home") -> Screen',
   "phone.wait": 'await phone.wait(target, { state?: "visible" | "gone", timeoutMs?: 5000, screenshot? }) -> Screen',
+  "phone.record": "await phone.record(seconds) -> Recording { mime, seconds, sound, save(path) }: an .mp4 of the background display with its apps' sound, 1–60 s. Apps there never sound on the phone itself; this is how you hear them.",
+  "phone.listen": "await phone.listen(seconds) -> Recording: only the apps' sound, as an .m4a, 1–120 s. save(\"/absolute/path.m4a\").",
   "phone.handoff": "await phone.handoff(): the app in front moves to the phone's own screen, for the owner to do a step (a login, a payment, a verification).",
   "phone.takeback": "await phone.takeback() -> Screen: the app comes back as the owner left it.",
   "phone.script": "await phone.script(js) -> its output. Runs steps on the phone itself in one request; inside it: call(name, args), print(x), sleep(ms).",
   "phone.notes": "await phone.notes() -> what agents have noted about apps on this phone; readNotes(name), learn(name, fact, { description?, replaces? }), forget(name, fact).",
-  "phone.call": "await phone.call(tool, args) -> { data, images }: any tool by its name.",
+  "phone.call": "await phone.call(tool, args) -> { data, images, media }: any tool by its name.",
   "Screen": 'What every action returns. .text: one line per element, `[e5] button "Send" @540,1620 #send_btn`; .lines; .texts(); .find(regex) -> a ref; .package; .done; .warning; .notice; .loading; .restarted; .screenshot (when asked for, and unasked when the app exposes no elements).',
   "Screenshot": "{ width, height, scale }; await shot.save(\"/absolute/path.jpg\"); shot.at(x, y) -> { x, y }: a point of the picture as the phone's own point, for tap, longPress and swipe.",
   "selectors": 'A ref from the latest screen: "e12" (it keeps working while the element is there). text=Send (contains), text="Send" (exact), id=send_btn, role=button[name="Send"], each optionally followed by " >> nth=N". A selector needs no screen read, must match one element (the error lists several), and is waited for up to 3 seconds.',
-  "errors": "PhoneError { message, code }. Codes: phone_locked, display_not_ready, helper_failed, reader_unavailable, not_found, ambiguous, not_actionable, wait_timeout, timeout, relay_timeout, paced, quota_exceeded, blocked_app, not_installed, on_main_display, phone_offline, unreachable, unauthorized, not_connected, bad_request, unknown_tool, script_error, failed.",
+  "errors": "PhoneError { message, code }. Codes: owner_busy (the owner is operating the display through a hand-off link: read, and act again once they have left it 20 s), phone_locked, display_not_ready, helper_failed, reader_unavailable, not_found, ambiguous, not_actionable, wait_timeout, timeout, relay_timeout, paced, quota_exceeded, blocked_app, not_installed, on_main_display, phone_offline, unreachable, unauthorized, not_connected, bad_request, unknown_tool, script_error, failed.",
 };
 
-const show = (v) => (typeof v === "string" ? v : v instanceof Screen ? [v.done && `done: ${typeof v.done === "string" ? v.done : JSON.stringify(v.done)}`, v.warning && `WARNING: ${v.warning}`, v.notice && `notice: ${v.notice}`, v.loading && "still loading", v.text || "[this app exposes no elements: go by .screenshot]", v.screenshot && `[screenshot: ${v.screenshot.width}×${v.screenshot.height}; save it with .screenshot.save(path); a point of it is .screenshot.at(x, y)]`].filter(Boolean).join("\n") : JSON.stringify(v, null, 2));
+const show = (v) => (typeof v === "string" ? v : v instanceof Screen ? [v.done && `done: ${typeof v.done === "string" ? v.done : JSON.stringify(v.done)}`, v.warning && `WARNING: ${v.warning}`, v.notice && `notice: ${v.notice}`, v.loading && "still loading", v.text || "[this app exposes no elements: go by .screenshot]", v.screenshot && `[screenshot: ${v.screenshot.width}×${v.screenshot.height}; save it with .screenshot.save(path); a point of it is .screenshot.at(x, y)]`].filter(Boolean).join("\n")  : v instanceof Recording ? `[recording: ${v.mime}, ${v.seconds} s, ${v.bytes?.length ?? 0} bytes${v.sound ? ", with sound" : ", no sound"}; save it with .save("/absolute/path")]${v.notice ? `\nnotice: ${v.notice}` : ""}` : JSON.stringify(v, null, 2));
 
 /** Runs the command line. `transport` and `name` are for a host that embeds this (see the top of the file). */
 export async function main(argv, { transport, name = "miu-bridge" } = {}) {

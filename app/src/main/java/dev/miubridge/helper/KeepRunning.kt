@@ -102,15 +102,16 @@ internal class KeepRunning(private val main: Handler) {
         }
     }
 
-    private fun uidOf(pkg: String): Int? = runCatching {
-        val pm = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null)!!
-        val method = pm.javaClass.methods.first { it.name == "getPackageUid" && it.parameterTypes.size == 3 }
-        val flags: Any = if (method.parameterTypes[1] == Long::class.javaPrimitiveType) 0L else 0
-        (method.invoke(pm, pkg, flags, 0) as Int).takeIf { it > 0 }
-    }.getOrNull()
-
     private companion object {
         const val MAX_MARKERS = 8
         const val MARKER_DPI = 160
     }
 }
+
+/** The uid [pkg] runs as, for the phone's first user; null when it is not installed. */
+internal fun uidOf(pkg: String): Int? = runCatching {
+    val pm = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null)!!
+    val method = pm.javaClass.methods.first { it.name == "getPackageUid" && it.parameterTypes.size == 3 }
+    val flags: Any = if (method.parameterTypes[1] == Long::class.javaPrimitiveType) 0L else 0
+    (method.invoke(pm, pkg, flags, 0) as Int).takeIf { it > 0 }
+}.getOrNull()

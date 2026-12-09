@@ -11,7 +11,7 @@ import android.os.Process
  * The little a framework manager needs from a Context when called from a bare `app_process`: who
  * we are (the shell package) and a looper. Anything else on it is unsupported and throws.
  */
-internal class ShellContext : ContextWrapper(null) {
+internal open class ShellContext : ContextWrapper(null) {
     override fun getPackageName(): String = SHELL_PACKAGE
     override fun getOpPackageName(): String = SHELL_PACKAGE
     override fun getApplicationContext(): Context = this

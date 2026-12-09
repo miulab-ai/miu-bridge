@@ -78,6 +78,22 @@ class Screen:
         return self.text
 
 
+class Recording:
+    """A recording of the background display: .mp4 (picture and sound) or .m4a (sound)."""
+
+    def __init__(self, data, media):
+        self.mime = media[0] or data.get("mime")
+        self.bytes = media[1]
+        self.seconds = data.get("recorded_seconds")
+        self.sound = data.get("sound") is True
+        self.notice = data.get("notice")
+
+    def save(self, path):
+        with open(path, "wb") as f:
+            f.write(self.bytes)
+        return path
+
+
 class Screenshot:
     """A JPEG of the background display. Image pixels times `scale` are display pixels for tap(x=, y=)."""
 
@@ -138,6 +154,7 @@ class Phone:
         self._id = 0
         self._connection = None
         self.last_timing = {}
+        self.last_media = []
         self._path = "/"
         self._proxy_headers = {}
 
@@ -263,6 +280,10 @@ class Phone:
         if result.get("isError"):
             raise PhoneError(text, (result.get("structuredContent") or {}).get("code", "failed"))
         images = [base64.b64decode(c["data"]) for c in content if c.get("type") == "image"]
+        # Recordings (phone_record, phone_listen): audio content, or a video as an embedded resource.
+        self.last_media = [(c["mimeType"], base64.b64decode(c["data"])) for c in content if c.get("type") == "audio"] + [
+            (c["resource"].get("mimeType"), base64.b64decode(c["resource"]["blob"])) for c in content
+            if c.get("type") == "resource" and (c.get("resource") or {}).get("blob")]
         phone_parts = (result.get("_meta") or {}).get("timing")
         if phone_parts:
             self.last_timing["phone_parts"] = phone_parts
@@ -324,6 +345,17 @@ class Phone:
     def key(self, key, screenshot=False):
         """back, enter, or home (home closes the apps on the background display)."""
         return self._screen("phone_key", key=key, screenshot=screenshot)
+
+    def record(self, seconds):
+        """Records the background display (picture and the apps' sound) for 1-60 s; returns a Recording (.mp4).
+        Apps there never sound on the phone's speaker: this and listen() are how you hear them."""
+        data, _ = self.call("phone_record", seconds=seconds)
+        return Recording(data, self.last_media[0] if self.last_media else (None, b""))
+
+    def listen(self, seconds):
+        """Records only the sound of the apps on the background display for 1-120 s; returns a Recording (.m4a)."""
+        data, _ = self.call("phone_listen", seconds=seconds)
+        return Recording(data, self.last_media[0] if self.last_media else (None, b""))
 
     def handoff(self):
         """Moves the app to the owner's own screen: for payment, login, verification, anything irreversible."""

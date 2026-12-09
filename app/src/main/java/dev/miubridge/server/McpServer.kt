@@ -192,6 +192,12 @@ class McpServer(
                         put(JSONObject().put("type", "image").put("mimeType", "image/jpeg")
                             .put("data", Base64.encodeToString(it, Base64.NO_WRAP)))
                     }
+                    result.media.forEach {
+                        val data = Base64.encodeToString(it.bytes, Base64.NO_WRAP)
+                        if (it.mime.startsWith("audio/")) put(JSONObject().put("type", "audio").put("mimeType", it.mime).put("data", data))
+                        else put(JSONObject().put("type", "resource").put("resource", JSONObject()
+                            .put("uri", "miubridge://recording.mp4").put("mimeType", it.mime).put("blob", data)))
+                    }
                 })
             }
             if (requestId != null) synchronized(answered) { answered[requestId] = now to answer }

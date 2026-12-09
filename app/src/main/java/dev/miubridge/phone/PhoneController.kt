@@ -135,7 +135,13 @@ class PhoneController(private val context: Context) : CommandHandler {
         idle?.cancel()
         idle = scope.launch {
             delay(REST_AFTER_MS)
-            if (helper == null) return@launch
+            val h = helper ?: return@launch
+            // Someone is watching or operating the display through a hand-off link: that is use too.
+            val watched = runCatching { withContext(Dispatchers.IO) { h.call("casting", timeoutMs = 3_000) } }.getOrNull()?.json?.optBoolean("casting") == true
+            if (watched) {
+                restAfterIdle()
+                return@launch
+            }
             Log.i(TAG, "background display unused for ${REST_AFTER_MS / 60_000} min; putting it away")
             close()
             restarted = true
@@ -234,7 +240,9 @@ class PhoneController(private val context: Context) : CommandHandler {
     } catch (e: BadRequest) {
         CommandResult.Error(e.message ?: "bad request", e.code)
     } catch (e: HelperError) {
-        CommandResult.Error(e.message ?: "phone helper failed", "helper_failed")
+        val m = e.message ?: "phone helper failed"
+        if (m.startsWith(OWNER_BUSY)) CommandResult.Error(m.removePrefix(OWNER_BUSY).trim(), "owner_busy")
+        else CommandResult.Error(m, "helper_failed")
     } catch (e: IOException) {
         CommandResult.Error("phone helper unavailable: ${state.value.message.ifBlank { e.javaClass.simpleName }}", "display_not_ready")
     }
@@ -310,6 +318,8 @@ class PhoneController(private val context: Context) : CommandHandler {
         "phone_type" -> type(params.str("text", allowEmpty = true), params.optString("ref").ifBlank { null })
         "phone_key" -> key(params.str("key"))
         "phone_open_url" -> openUrl(params.str("url"))
+        "phone_record" -> record(params, video = true)
+        "phone_listen" -> record(params, video = false)
         "phone_handoff" -> handoff()
         "phone_takeback" -> takeback()
         "phone_wait" -> waitFor(params)
@@ -506,8 +516,23 @@ class PhoneController(private val context: Context) : CommandHandler {
 
     private fun deviceLocked(): Boolean = context.getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
 
+    /** A recording of the background display, with the apps' sound (see the helper's Recorder). */
+    private suspend fun record(params: JSONObject, video: Boolean): CommandResult {
+        val most = if (video) 60 else 120
+        val seconds = params.optInt("seconds", 0)
+        if (seconds !in 1..most) throw BadRequest("seconds must be 1 to $most")
+        val reply = withHelper { it.call("record", JSONObject().put("seconds", seconds).put("video", video), seconds * 1000L + 30_000) }
+        val mime = reply.json.optString("mime", if (video) "video/mp4" else "audio/mp4")
+        val payload = JSONObject().put("recorded_seconds", seconds).put("mime", mime).put("bytes", reply.bytes?.size ?: 0)
+            .put("sound", reply.json.optBoolean("sound"))
+        if (video && !reply.json.optBoolean("sound")) payload.put("notice", "No sound in this recording: no app on the background display could be heard.")
+        return CommandResult.Ok(payload, media = listOfNotNull(reply.bytes?.let { dev.miubridge.core.Media(it, mime) }))
+    }
+
     private suspend fun type(text: String, ref: String?): CommandResult {
         val s = requireScreen()
+        // Typing goes through the accessibility service, not the helper: ask the helper whether the owner holds the display.
+        withHelper { it.call("agent_input") }
         val svc = ScreenReaderService.current.value
         val node = if (ref != null) {
             if (svc == null) throw BadRequest("the accessibility service is not connected yet; try again shortly", "reader_unavailable")
@@ -975,6 +1000,8 @@ class PhoneController(private val context: Context) : CommandHandler {
     }
 
     companion object {
+        /** Leads a helper error that refused input because the owner holds the display (HelperHost.OWNER_BUSY). */
+        private const val OWNER_BUSY = "owner_busy:"
         /** Upright; the phone's own size when it is phone-shaped (16:9 or taller), else a 9:20 column of its long side. */
         internal fun shapeFor(w: Int, h: Int, dpi: Int): Triple<Int, Int, Int> {
             val short = minOf(w, h)

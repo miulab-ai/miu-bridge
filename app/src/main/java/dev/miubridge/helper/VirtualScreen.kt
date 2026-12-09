@@ -131,9 +131,10 @@ internal class VirtualScreen(private val main: Handler) {
     @Volatile var casting = false
         private set
 
-    // While cast: each new frame also goes to [tap], on the frames thread, at most once per [tapEvery]
-    // ms; one that comes sooner waits, and only the latest is given. Touched only on the frames thread.
-    private var tap: ((Image) -> Unit)? = null
+    // While cast: each new frame also goes to every hook in [taps], on the frames thread, at most once
+    // per [tapEvery] ms (the fastest hook's); one that comes sooner waits, and only the latest is given.
+    // Touched only on the frames thread.
+    private val taps = LinkedHashMap<(Image) -> Unit, Long>()
     private var tapEvery = 33L
     private var tapLast = 0L
     private var tapPending = false
@@ -141,7 +142,8 @@ internal class VirtualScreen(private val main: Handler) {
     /**
      * Gives [onFrame] every new frame of the display (and the one it shows now), at most [fps] a
      * second, until [endCast]. The frames are the screenshot reader's, so screenshots go on as before;
-     * the display stays on meanwhile. [onFrame] must not keep the image. A later call takes over.
+     * the display stays on meanwhile. [onFrame] must not keep the image. Several may be given frames
+     * at once (the hand-off video and a recording).
      */
     fun startCast(fps: Int, onFrame: (Image) -> Unit) {
         main.await {
@@ -152,25 +154,23 @@ internal class VirtualScreen(private val main: Handler) {
             }
         }
         frames.await {
-            tap = onFrame
-            tapEvery = 1000L / fps.coerceIn(1, 60)
+            taps[onFrame] = 1000L / fps.coerceIn(1, 60)
+            tapEvery = taps.values.min()
             tapLast = 0
             deliver()
         }
     }
 
-    /** Ends what [startCast] began with [onFrame]; nothing if a later cast has taken over. */
+    /** Ends what [startCast] began with [onFrame]. */
     fun endCast(onFrame: (Image) -> Unit) {
         frames.await {
-            if (tap === onFrame) {
-                tap = null
-                casting = false
-            }
+            taps.remove(onFrame)
+            if (taps.isEmpty()) casting = false else tapEvery = taps.values.min()
         }
     }
 
     private fun deliver() {
-        val give = tap ?: return
+        if (taps.isEmpty()) return
         val image = latest ?: return
         val now = android.os.SystemClock.uptimeMillis()
         val wait = tapLast + tapEvery - now
@@ -182,7 +182,7 @@ internal class VirtualScreen(private val main: Handler) {
             return
         }
         tapLast = now
-        try {
+        for (give in taps.keys.toList()) try {
             give(image)
         } catch (e: Throwable) {
             Log.w(HelperMain.TAG, "cast: a frame was not drawn (${e.javaClass.simpleName})")

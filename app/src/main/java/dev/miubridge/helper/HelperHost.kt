@@ -13,16 +13,24 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
     private val screen = VirtualScreen(main)
     private val input by lazy { InputInjector() }
 
+    /** The sound of the apps on the background display, kept off the phone's speaker: see [AppAudio]. */
+    private val audio = AppAudio()
+
+    /** When the owner last touched or typed on the display through a hand-off link (uptime ms). */
+    @Volatile private var ownerActedAt = 0L
+
     /** The display as video for the computer the phone is plugged into: see [Cast]. */
-    val cast = Cast(screen, { input }, { wake(it) })
+    val cast = Cast(screen, { input }, { wake(it) }, audio, { ownerActedAt = android.os.SystemClock.uptimeMillis() })
     private val tasks by lazy { Tasks() }
     private val keepRunning by lazy { KeepRunning(main) }
+    private val recorder by lazy { Recorder(screen, audio) }
+    private val lock = Any()
 
-    @Synchronized
     fun handle(request: JSONObject): Pair<JSONObject, ByteArray?> {
         val op = request.optString("op")
         return try {
-            dispatch(op, request)
+            // A recording takes its time; everything else goes on meanwhile.
+            if (op == "record") record(request) else synchronized(lock) { dispatch(op, request) }
         } catch (e: HelperFailure) {
             error(e.message ?: "failed") to null
         } catch (e: Throwable) {
@@ -33,6 +41,7 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
     }
 
     fun shutdown() {
+        audio.release()
         keepRunning.release()
         screen.release()
     }
@@ -40,7 +49,45 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
     /** The task last given to the owner by "handoff", or -1. */
     private var handedOff = -1
 
-    private fun dispatch(op: String, r: JSONObject): Pair<JSONObject, ByteArray?> = when (op) {
+    private fun dispatch(op: String, r: JSONObject): Pair<JSONObject, ByteArray?> {
+        if (op in AGENT_INPUT) {
+            ownerBusy()
+            cast.agentActed()
+        }
+        return answer(op, r)
+    }
+
+    /**
+     * Refuses the agent's input while the owner is operating the display through a hand-off link, and
+     * for [OWNER_QUIET_MS] after their last touch or key: the two would otherwise fight over it.
+     */
+    private fun ownerBusy() {
+        val quiet = android.os.SystemClock.uptimeMillis() - ownerActedAt
+        if (ownerActedAt > 0 && quiet < OWNER_QUIET_MS) {
+            throw HelperFailure(
+                "$OWNER_BUSY the owner is operating the background display through a hand-off link (last touch ${quiet / 1000} s ago). " +
+                    "Reading it (snapshot, screenshot) works; taps, typing and launching are refused until they have left it alone " +
+                    "for ${OWNER_QUIET_MS / 1000} s.",
+            )
+        }
+    }
+
+    private fun record(r: JSONObject): Pair<JSONObject, ByteArray?> {
+        val take = recorder.record(r.optInt("seconds", 10).coerceIn(1, if (r.optBoolean("video", true)) 60 else 120), r.optBoolean("video", true))
+        return ok().put("bin", true).put("mime", take.mime).put("seconds", take.seconds).put("sound", take.sound) to take.bytes
+    }
+
+    /** The apps on the background display that are not also open on the owner's screen: their sound is taken. */
+    private fun followSound() {
+        val all = tasks.list()
+        val d = screen.displayId
+        val elsewhere = all.filter { it.displayId != d }.flatMap { it.packages }.toSet()
+        audio.follow(all.filter { it.displayId == d }.flatMap { it.packages }.distinct().filter { it !in elsewhere })
+    }
+
+    private fun answer(op: String, r: JSONObject): Pair<JSONObject, ByteArray?> = when (op) {
+        "agent_input" -> ok() to null
+        "casting" -> ok().put("casting", cast.watched) to null
         "hello" -> ok().put("apk", apk).put("pid", android.os.Process.myPid()).put("display", screen.displayId) to null
         "display" -> {
             val id = screen.ensure(r.getInt("width"), r.getInt("height"), r.getInt("dpi"), r.optBoolean("locked"))
@@ -54,6 +101,7 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
             keepRunning.cover(open)
             var woke = wake(display())
             if (keepRunning.anyFrozen(open)) woke = thaw(open)
+            followSound()
             ok().put("woke", woke).put("display", display()) to null
         }
         "sleep" -> ok().put("slept", screen.turn(on = false)) to null
@@ -133,6 +181,7 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
         val after = tasks.list()
         val top = after.firstOrNull { it.displayId == d }
         top?.let { keepRunning.cover(it.packages) }
+        followSound()
         val strayed = pkg != null && top?.packages?.contains(pkg) != true &&
             after.firstOrNull { it.displayId == 0 }?.packages?.contains(pkg) == true
         return ok().put("package", top?.packages?.firstOrNull()).put("onMainDisplay", strayed)
@@ -217,5 +266,9 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
         const val SHELL = "com.android.shell"
         const val OFF_HOLD_MS = 400L
         const val THAW_WAIT_MS = 1_500L
+        const val OWNER_QUIET_MS = 20_000L
+        /** Leads the error of input refused for [ownerBusy]; the app turns it into the code "owner_busy". */
+        const val OWNER_BUSY = "owner_busy:"
+        val AGENT_INPUT = setOf("agent_input", "tap", "long_press", "swipe", "key", "paste", "launch", "clear", "handoff")
     }
 }

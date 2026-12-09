@@ -78,6 +78,20 @@ await phone.tap(shot.at(420, 260));                // a point of the picture
 `longPress` and `swipe({ x1, y1, x2, y2 })` take. The `@x,y` in an element line is already the
 phone's own point.
 
+### By ear: record and listen
+
+Apps on the background display never sound on the phone's speaker (their sound is taken off it).
+To hear what a video or a voice message says, record it:
+
+```js
+const clip = await phone.record(15);               // .mp4: the picture with the apps' sound, 1–60 s
+await clip.save("/absolute/path/clip.mp4");
+const sound = await phone.listen(30);              // .m4a: only the sound, 1–120 s
+await sound.save("/absolute/path/sound.m4a");
+```
+
+`clip.sound` is false when no app there could be heard. Other phone calls wait while it records.
+
 ## Handing an app to the owner
 
 `await phone.handoff()` moves the app in front to the phone's own screen, for a step that is the
@@ -98,6 +112,9 @@ screen.
   protects from capture, as many sign-in and payment pages do. On the background display it is
   black in screenshots and in a hand-off link's video, and taps and keys do not reach it; its
   elements still read. Only the phone's own screen shows and operates it (`phone.handoff()`).
+
+- `owner_busy`: the owner is operating the background display through a hand-off link. Reading it
+  works; taps, typing and launching are refused until they have left it alone for 20 seconds.
 
 ## Errors
 

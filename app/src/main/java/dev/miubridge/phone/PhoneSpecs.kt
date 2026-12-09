@@ -89,6 +89,20 @@ internal object PhoneSpecs {
             ),
             timeoutMs = 30_000,
         ),
+        "phone_record" to CommandSpec(
+            "Record the background display for a few seconds: its picture with the sound of the apps on it, as an .mp4 " +
+                "(H.264 + AAC). For what a still screenshot cannot show: a video, an animation, something said aloud. The " +
+                "apps on the background display never sound on the phone's speaker; this is how you hear them. Other phone " +
+                "commands wait until the recording ends.",
+            required = mapOf("seconds" to Param("integer", "How long, 1 to 60.")),
+            timeoutMs = 90_000,
+        ),
+        "phone_listen" to CommandSpec(
+            "Record only the sound of the apps on the background display for a few seconds, as an .m4a (AAC). Fails when " +
+                "no app there can be heard (nothing open, or the app is also open on the owner's own screen).",
+            required = mapOf("seconds" to Param("integer", "How long, 1 to 120.")),
+            timeoutMs = 150_000,
+        ),
         "phone_handoff" to CommandSpec(
             "Move the app in front to the owner's own screen so they can take over: payment, sign-in, face or SMS " +
                 "verification, anything irreversible. You lose that app until phone_takeback.",
@@ -122,6 +136,7 @@ internal object PhoneSpecs {
            A picture taken while the page changes can show two pages at once; take another.
 
         The display is upright, with this phone's own size; the size is in the first line of every snapshot.
+        Apps on it make no sound on the phone; `phone_record` (picture and sound) and `phone_listen` (sound) let you hear them.
 
         ## What is not yours to do
 
@@ -130,6 +145,8 @@ internal object PhoneSpecs {
           app to their screen; tell them what is waiting. When they say they are done, `phone_takeback` returns the
           app as they left it. Do not open it again instead.
         - `blocked_app`: the owner has closed that app to agents (`phone_apps` marks it). Ask them.
+        - `owner_busy`: the owner is operating the display through a hand-off link. Read it if you need to, and
+          act again once they have left it alone (20 s after their last touch).
         - `paced`, or a `warning` in a result: the phone is keeping an app's account from looking automated. Stop
           acting in that app, and hand off if a verification screen is showing. Do not work around it.
     """.trimIndent()

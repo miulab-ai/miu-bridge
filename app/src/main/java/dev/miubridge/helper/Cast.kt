@@ -24,22 +24,42 @@ import java.io.InputStreamReader
  *
  * Out, repeatedly: 4 bytes of length (big-endian, counting what follows), 1 byte of kind, the payload.
  *   M  JSON { w, h (the display's pixels, which touches are given in), pixelW, pixelH (the video's), touch: true,
- *      protected: [windows] }, again whenever the protected windows change: windows in front that
+ *      audio (whether the apps' sound is taken, see AppAudio), protected: [windows] }, again whenever the protected windows change: windows in front that
  *      are protected from capture (FLAG_SECURE) are black in the video (see SecureWindows)
  *   V  1 byte (1 = key frame), 8 bytes of time in microseconds, one frame as Annex-B H.264
+ *   A  1 byte (0), 8 bytes of time in microseconds (the video's clock), one Opus packet of 20 ms, 48 kHz
+ *      stereo: the sound of the apps on the display, only when { audio: true } was asked and only while they play
+ *   S  JSON { agent: true }: the agent has just tapped, typed or launched something on the display
  *   E  JSON { error }, then the connection closes
- * In, one JSON object per line: first the settings { fps, bitrate, maxSide }, then any of
+ * In, one JSON object per line: first the settings { fps, bitrate, maxSide, audio }, then any of
  *   { t: "k" }                                  a key frame, please
  *   { t: "touch", phase: down|move|up, x, y }    a finger, in display pixels
  *   { t: "scroll", x, y, dx, dy }                as a wheel would (dy > 0: further down): a short drag from (x, y) to (x - dx, y - dy)
  *   { t: "text", text }                          typed, through the clipboard and a paste
  *   { t: "key", combo }                          return, delete, tab, back (or escape), arrows, ctrl+a …
  * One viewer at a time: a new one ends the one before. Closing the connection ends the video.
+ * Every touch or key from the viewer counts as the owner operating the display: for a while the
+ * agent's own input is refused (see HelperHost.ownerBusy), so the two never fight over it.
  * The frames are the ones the display draws for screenshots, scaled onto the encoder's surface
  * (see VirtualScreen.startCast): no second display, nothing else woken, screenshots go on as before.
  */
-internal class Cast(private val screen: VirtualScreen, private val input: () -> InputInjector, private val wake: (Int) -> Unit) {
+internal class Cast(
+    private val screen: VirtualScreen,
+    private val input: () -> InputInjector,
+    private val wake: (Int) -> Unit,
+    private val audio: AppAudio,
+    /** Called on each touch or key the viewer sends: the owner is operating the display. */
+    private val ownerActs: () -> Unit,
+) {
     @Volatile private var current: Session? = null
+
+    /** Whether a viewer is connected now. */
+    val watched: Boolean get() = current != null
+
+    /** Tells the viewer, if any, that the agent has just acted on the display. */
+    fun agentActed() {
+        current?.status(org.json.JSONObject().put("agent", true))
+    }
 
     fun listen() {
         val server = try {
@@ -94,6 +114,10 @@ internal class Cast(private val screen: VirtualScreen, private val input: () -> 
             out.flush()
         }
 
+        fun status(o: JSONObject) {
+            if (!stopped && meta != null) runCatching { send('S', o.toString().toByteArray()) }
+        }
+
         private fun fail(message: String) {
             runCatching { send('E', JSONObject().put("error", message).toString().toByteArray()) }
         }
@@ -135,10 +159,11 @@ internal class Cast(private val screen: VirtualScreen, private val input: () -> 
                 screen.startCast(fps, hook)
                 casting = hook
                 Log.i(HelperMain.TAG, "cast: display ${screen.displayId} ${dw}x$dh as ${vw}x$vh")
-                meta = JSONObject().put("w", dw).put("h", dh).put("pixelW", vw).put("pixelH", vh).put("touch", true)
+                meta = JSONObject().put("w", dw).put("h", dh).put("pixelW", vw).put("pixelH", vh).put("touch", true).put("audio", audio.taking)
                 shielded = secureNow()
                 sendMeta()
                 Thread({ commands(reader) }, "pb-cast-in").start()
+                if (settings.optBoolean("audio", false)) Thread({ sound() }, "pb-cast-audio").start()
                 drain(c)
             } catch (e: Throwable) {
                 if (!stopped) {
@@ -193,6 +218,56 @@ internal class Cast(private val screen: VirtualScreen, private val input: () -> 
             }
         }
 
+        /**
+         * The apps' sound (see AppAudio) as Opus, 20 ms a packet: 'A', 8 bytes of time in
+         * microseconds (the same clock as the video's), then the packet. Nothing while nothing plays.
+         */
+        private fun sound() {
+            val queue = java.util.concurrent.ArrayBlockingQueue<Pair<ByteArray, Long>>(50)
+            val unlisten = audio.listen { data, size, timeUs -> queue.offer(data.copyOf(size) to timeUs) }
+            var enc: MediaCodec? = null
+            try {
+                val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, AppAudio.RATE, AppAudio.CHANNELS).apply {
+                    setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                }
+                val e = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+                enc = e
+                e.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                e.start()
+                val info = MediaCodec.BufferInfo()
+                while (!stopped) {
+                    val (pcm, timeUs) = queue.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                    val i = e.dequeueInputBuffer(50_000)
+                    if (i >= 0) {
+                        val b = e.getInputBuffer(i)!!
+                        b.clear()
+                        val n = minOf(b.remaining(), pcm.size)
+                        b.put(pcm, 0, n)
+                        e.queueInputBuffer(i, 0, n, timeUs, 0)
+                    }
+                    while (true) {
+                        val o = e.dequeueOutputBuffer(info, 0)
+                        if (o < 0) break
+                        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                            val out = e.getOutputBuffer(o)!!
+                            val packet = ByteArray(9 + info.size)
+                            java.nio.ByteBuffer.wrap(packet).put(0).putLong(info.presentationTimeUs)
+                            out.position(info.offset)
+                            out.get(packet, 9, info.size)
+                            send('A', packet)
+                        }
+                        e.releaseOutputBuffer(o, false)
+                    }
+                }
+            } catch (e: Throwable) {
+                if (!stopped) Log.w(HelperMain.TAG, "cast: no sound (${e.javaClass.simpleName}: ${e.message})")
+            } finally {
+                unlisten()
+                runCatching { enc?.stop() }
+                runCatching { enc?.release() }
+            }
+        }
+
         private fun commands(reader: BufferedReader) {
             try {
                 while (!stopped) {
@@ -214,6 +289,7 @@ internal class Cast(private val screen: VirtualScreen, private val input: () -> 
         private fun command(d: Int, m: JSONObject) {
             val x = m.optDouble("x", 0.0).toFloat()
             val y = m.optDouble("y", 0.0).toFloat()
+            if (m.optString("t") != "k") ownerActs()
             when (m.optString("t")) {
                 "k" -> codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
                 "touch" -> when (m.optString("phase")) {
@@ -261,7 +337,7 @@ internal class Cast(private val screen: VirtualScreen, private val input: () -> 
     }
 
     /** Draws a frame of the display, scaled, onto the encoder's input surface. Frames thread only. */
-    private class Painter(private val surface: android.view.Surface, private val vw: Int, private val vh: Int) {
+    internal class Painter(private val surface: android.view.Surface, private val vw: Int, private val vh: Int) {
         private var bitmap: android.graphics.Bitmap? = null
         private var tight: java.nio.ByteBuffer? = null
         private val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)

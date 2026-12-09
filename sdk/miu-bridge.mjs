@@ -56,6 +56,12 @@ export class Screenshot {
   at(x, y) { return { x: Math.round(x * this.scale), y: Math.round(y * this.scale) }; }
 }
 
+/** A recording of the background display: .mp4 (picture and sound) or .m4a (sound). */
+export class Recording {
+  constructor(data, media) { this.bytes = media?.bytes; this.mime = media?.mime ?? data.mime; this.seconds = data.recorded_seconds; this.sound = data.sound === true; this.notice = data.notice; }
+  async save(path) { const { writeFile } = await import("node:fs/promises"); await writeFile(path, this.bytes); return path; }
+}
+
 // End-to-end encryption ({ e2e: true }): bodies sealed with AES-256-GCM under a key derived from the token.
 const bytes = (text) => new TextEncoder().encode(text);
 const fromB64 = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
@@ -178,10 +184,13 @@ export class Phone {
     const content = reply.result?.content ?? [];
     const text = content.filter((c) => c.type === "text").map((c) => c.text).join("");
     if (reply.result?.isError) throw new PhoneError(text, reply.result.structuredContent?.code ?? "failed");
-    const images = content.filter((c) => c.type === "image").map((c) => Uint8Array.from(atob(c.data), (ch) => ch.charCodeAt(0)));
+    const bin = (b64) => Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+    const images = content.filter((c) => c.type === "image").map((c) => bin(c.data));
+    // Recordings: audio content, or a video as an embedded resource.
+    const media = content.flatMap((c) => c.type === "audio" ? [{ mime: c.mimeType, bytes: bin(c.data) }] : c.type === "resource" && c.resource?.blob ? [{ mime: c.resource.mimeType, bytes: bin(c.resource.blob) }] : []);
     let data;
     try { data = JSON.parse(text); } catch { data = { text }; }
-    return { data, images };
+    return { data, images, media };
   }
 
   async #screen(tool, args, { screenshot } = {}) {
@@ -216,6 +225,13 @@ export class Phone {
   type(text, target, opts) { return this.#screen("phone_type", { text, ref: target }, opts); }
   /** back, enter, or home (home closes the apps on the background display). */
   key(key, opts) { return this.#screen("phone_key", { key }, opts); }
+  /**
+   * Records the background display for `seconds` (1–60): its picture with the sound of the apps on it, as an .mp4.
+   * Apps there never sound on the phone's speaker; this and listen() are how you hear them.
+   */
+  async record(seconds) { const { data, media } = await this.call("phone_record", { seconds }); return new Recording(data, media[0]); }
+  /** Records only the sound of the apps on the background display for `seconds` (1–120), as an .m4a. */
+  async listen(seconds) { const { data, media } = await this.call("phone_listen", { seconds }); return new Recording(data, media[0]); }
   /** Moves the app to the owner's own screen: for payment, login, verification, anything irreversible. */
   async handoff() { return (await this.call("phone_handoff")).data; }
   /** Brings the handed-off app back as the owner left it, once they say they are done. */
