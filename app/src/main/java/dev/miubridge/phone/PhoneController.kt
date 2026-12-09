@@ -279,6 +279,8 @@ class PhoneController(private val context: Context) : CommandHandler {
         }
         val out = JSONObject()
             .put("version", context.packageManager.getPackageInfo(context.packageName, 0).versionName)
+            // Which phone this is: an agent may know more than one.
+            .put("device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
             .put("locked", screenKeeper.blocksBackground())
             // Put away after a while without use still counts as ready: the next call brings it back.
             .put("ready", (s != null && helper != null) || state.value.resting)
@@ -531,7 +533,14 @@ class PhoneController(private val context: Context) : CommandHandler {
                 settle()
                 return CommandResult.Ok(snapshot("typed ${text.length} characters into the focused field; check with phone_screenshot"))
             }
-            throw BadRequest("no input field has focus${if (svc?.editorPackage() == null) "" else " in this app"}; tap the field first, then send the text again", "not_actionable")
+            // Say what was found, not a guess at the cause: a field may well have focus.
+            val editor = svc?.editorPackage()
+            val why = when {
+                svc == null -> "the accessibility service is not connected"
+                pkg == null -> "the phone is locked and this screen shows no element tree, so no app could be named to type into; the keyboard is attached to ${editor ?: "no app"}${if (editor != null) " (not one typing is allowed into)" else ""}"
+                else -> "the phone is locked and typing as a keyboard into $pkg did not take; the keyboard is attached to ${editor ?: "no app"}"
+            }
+            throw BadRequest("could not type: $why. Check with phone_screenshot; if no field has focus, tap it and send the text again", "not_actionable")
         }
         val ok = withContext(Dispatchers.IO) { ScreenReaderService.setText(node, text) }
         if (!ok) throw BadRequest("could not set text (the element is not an editable field, or the app refused)")
