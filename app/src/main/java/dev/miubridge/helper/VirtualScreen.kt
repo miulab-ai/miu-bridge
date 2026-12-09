@@ -236,31 +236,6 @@ internal class VirtualScreen(private val main: Handler) {
     }
 
     /**
-     * Calls DisplayManagerGlobal.createVirtualDisplay directly: the DisplayManager wrapper needs more
-     * of a real Context on newer releases. The overload differs per release, so we pick it by
-     * parameter types and pass null for the optional projection, callback, handler/executor and window context.
-     */
-    private fun createDisplay(config: VirtualDisplayConfig): VirtualDisplay? {
-        val global = Class.forName("android.hardware.display.DisplayManagerGlobal").getMethod("getInstance").invoke(null)!!
-        val method = global.javaClass.methods.firstOrNull { m ->
-            m.name == "createVirtualDisplay" && m.parameterTypes.size >= 3 &&
-                m.parameterTypes[0] == Context::class.java && m.parameterTypes[2] == VirtualDisplayConfig::class.java
-        } ?: throw HelperFailure("no usable createVirtualDisplay on this Android version")
-        val args = method.parameterTypes.mapIndexed { i, type ->
-            when {
-                i == 0 -> ShellContext()
-                type == VirtualDisplayConfig::class.java -> config
-                else -> null
-            }
-        }
-        return try {
-            method.invoke(global, *args.toTypedArray()) as VirtualDisplay?
-        } catch (e: java.lang.reflect.InvocationTargetException) {
-            throw e.targetException
-        }
-    }
-
-    /**
      * Candidate flag sets, richest first; trusted-only flags are dropped if the platform refuses them.
      *
      * Android gives the keyboard, and with it the way to write into a field as a keyboard does, only
@@ -307,6 +282,31 @@ internal class VirtualScreen(private val main: Handler) {
         const val STEAL_TOP_FOCUS_DISABLED = 1 shl 16
         const val DISPLAY_IME_POLICY_LOCAL = 0
         const val DISPLAY_IME_POLICY_HIDE = 2
+    }
+}
+
+/**
+ * Calls DisplayManagerGlobal.createVirtualDisplay directly: the DisplayManager wrapper needs more
+ * of a real Context on newer releases. The overload differs per release, so we pick it by
+ * parameter types and pass null for the optional projection, callback, handler/executor and window context.
+ */
+internal fun createDisplay(config: VirtualDisplayConfig): VirtualDisplay? {
+    val global = Class.forName("android.hardware.display.DisplayManagerGlobal").getMethod("getInstance").invoke(null)!!
+    val method = global.javaClass.methods.firstOrNull { m ->
+        m.name == "createVirtualDisplay" && m.parameterTypes.size >= 3 &&
+            m.parameterTypes[0] == Context::class.java && m.parameterTypes[2] == VirtualDisplayConfig::class.java
+    } ?: throw HelperFailure("no usable createVirtualDisplay on this Android version")
+    val args = method.parameterTypes.mapIndexed { i, type ->
+        when {
+            i == 0 -> ShellContext()
+            type == VirtualDisplayConfig::class.java -> config
+            else -> null
+        }
+    }
+    return try {
+        method.invoke(global, *args.toTypedArray()) as VirtualDisplay?
+    } catch (e: java.lang.reflect.InvocationTargetException) {
+        throw e.targetException
     }
 }
 

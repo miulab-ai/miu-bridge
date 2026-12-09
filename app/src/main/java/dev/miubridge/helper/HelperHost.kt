@@ -9,13 +9,14 @@ import org.json.JSONObject
 class HelperFailure(message: String) : Exception(message)
 
 /** Executes the app's requests inside the shell-user helper. One request at a time. */
-internal class HelperHost(main: Handler, private val apk: String) {
+internal class HelperHost(private val main: Handler, private val apk: String) {
     private val screen = VirtualScreen(main)
     private val input by lazy { InputInjector() }
 
     /** The display as video for the computer the phone is plugged into: see [Cast]. */
     val cast = Cast(screen, { input }, { wake(it) })
     private val tasks by lazy { Tasks() }
+    private val keepRunning by lazy { KeepRunning(main) }
 
     @Synchronized
     fun handle(request: JSONObject): Pair<JSONObject, ByteArray?> {
@@ -31,7 +32,10 @@ internal class HelperHost(main: Handler, private val apk: String) {
         }
     }
 
-    fun shutdown() = screen.release()
+    fun shutdown() {
+        keepRunning.release()
+        screen.release()
+    }
 
     /** The task last given to the owner by "handoff", or -1. */
     private var handedOff = -1
@@ -44,7 +48,13 @@ internal class HelperHost(main: Handler, private val apk: String) {
         }
         "wake" -> {
             keyboardFollowsLock(r.optBoolean("locked"))
-            ok().put("woke", wake(display())).put("display", display()) to null
+            // Marked before the display wakes: waking it is what lets a frozen app run again, and
+            // the mark is what keeps it running after (see KeepRunning).
+            val open = openPackages()
+            keepRunning.cover(open)
+            var woke = wake(display())
+            if (keepRunning.anyFrozen(open)) woke = thaw(open)
+            ok().put("woke", woke).put("display", display()) to null
         }
         "sleep" -> ok().put("slept", screen.turn(on = false)) to null
         "protected" -> ok().put("windows", org.json.JSONArray(SecureWindows.on(display()))) to null
@@ -110,6 +120,8 @@ internal class HelperHost(main: Handler, private val apk: String) {
      */
     private fun start(pkg: String?, intentArgs: List<String>): JSONObject {
         val d = display()
+        // Marked before it starts: a new process is otherwise frozen within a second.
+        if (pkg != null) keepRunning.cover(listOf(pkg))
         val before = tasks.list()
         val onOurs = pkg != null && before.any { it.displayId == d && pkg in it.packages }
         val elsewhere = pkg != null && before.any { it.displayId != d && pkg in it.packages }
@@ -120,6 +132,7 @@ internal class HelperHost(main: Handler, private val apk: String) {
         if (res.code != 0 || failure != null) throw HelperFailure("am start failed: ${(failure ?: res.out).take(200).trim()}")
         val after = tasks.list()
         val top = after.firstOrNull { it.displayId == d }
+        top?.let { keepRunning.cover(it.packages) }
         val strayed = pkg != null && top?.packages?.contains(pkg) != true &&
             after.firstOrNull { it.displayId == 0 }?.packages?.contains(pkg) == true
         return ok().put("package", top?.packages?.firstOrNull()).put("onMainDisplay", strayed)
@@ -164,6 +177,31 @@ internal class HelperHost(main: Handler, private val apk: String) {
         Log.i(HelperMain.TAG, "phone ${if (locked) "locked" else "unlocked"}: moved ${open.size} apps from display $old to ${screen.displayId}")
     }
 
+    /**
+     * An app marked too late (frozen before its mark) is let run again when its display comes on:
+     * so ours is turned off and on. The display only counts as off a moment after its surface is
+     * taken away; turned straight back on, nothing changed and nothing is thawed. Waits until the
+     * thaw has landed, trying twice.
+     */
+    private fun thaw(packages: List<String>): Boolean {
+        var woke = false
+        for (attempt in 1..2) {
+            screen.turn(on = false)
+            Thread.sleep(OFF_HOLD_MS)
+            woke = wake(display())
+            val until = android.os.SystemClock.uptimeMillis() + THAW_WAIT_MS
+            while (keepRunning.anyFrozen(packages) && android.os.SystemClock.uptimeMillis() < until) Thread.sleep(100)
+            val frozen = keepRunning.anyFrozen(packages)
+            Log.i(HelperMain.TAG, "turned the display off and on for ${packages.joinToString()}: ${if (frozen) "still frozen" else "thawed"}")
+            if (!frozen) break
+        }
+        return woke
+    }
+
+    /** The apps open on the background display, topmost first. */
+    private fun openPackages(): List<String> =
+        tasks.list().filter { it.displayId == screen.displayId }.flatMap { it.packages }.distinct()
+
     private fun display(): Int = screen.displayId.takeIf { it > 0 } ?: throw HelperFailure("background display not created")
 
     private fun ok() = JSONObject().put("ok", true)
@@ -177,5 +215,7 @@ internal class HelperHost(main: Handler, private val apk: String) {
         const val SCREEN_BRIGHT_WAKE_LOCK = 0x0000000a
         const val ACQUIRE_CAUSES_WAKEUP = 0x10000000
         const val SHELL = "com.android.shell"
+        const val OFF_HOLD_MS = 400L
+        const val THAW_WAIT_MS = 1_500L
     }
 }
