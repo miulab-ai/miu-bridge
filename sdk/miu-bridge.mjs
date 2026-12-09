@@ -59,7 +59,7 @@ export class Screenshot {
 /** A recording of the background display: .mp4 (picture and sound) or .m4a (sound). */
 export class Recording {
   constructor(data, media) { this.bytes = media?.bytes; this.mime = media?.mime ?? data.mime; this.seconds = data.recorded_seconds; this.sound = data.sound === true; this.notice = data.notice; }
-  async save(path) { const { writeFile } = await import("node:fs/promises"); await writeFile(path, this.bytes); return path; }
+  async save(path) { if (!this.bytes) throw new PhoneError("this recording came without its file (the way it was fetched does not carry media)", "failed"); const { writeFile } = await import("node:fs/promises"); await writeFile(path, this.bytes); return path; }
 }
 
 // End-to-end encryption ({ e2e: true }): bodies sealed with AES-256-GCM under a key derived from the token.
@@ -229,9 +229,9 @@ export class Phone {
    * Records the background display for `seconds` (1–60): its picture with the sound of the apps on it, as an .mp4.
    * Apps there never sound on the phone's speaker; this and listen() are how you hear them.
    */
-  async record(seconds) { const { data, media } = await this.call("phone_record", { seconds }); return new Recording(data, media[0]); }
+  async record(seconds) { const { data, media } = await this.call("phone_record", { seconds }); return new Recording(data, media?.[0]); }
   /** Records only the sound of the apps on the background display for `seconds` (1–120), as an .m4a. */
-  async listen(seconds) { const { data, media } = await this.call("phone_listen", { seconds }); return new Recording(data, media[0]); }
+  async listen(seconds) { const { data, media } = await this.call("phone_listen", { seconds }); return new Recording(data, media?.[0]); }
   /** Moves the app to the owner's own screen: for payment, login, verification, anything irreversible. */
   async handoff() { return (await this.call("phone_handoff")).data; }
   /** Brings the handed-off app back as the owner left it, once they say they are done. */
