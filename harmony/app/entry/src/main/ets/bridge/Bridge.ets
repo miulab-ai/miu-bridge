@@ -7,6 +7,7 @@ import { http } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import { HdcClient, discoverPort } from '../hdc/HdcClient';
+import { KeepAlive } from './KeepAlive';
 
 // The same preferences file and key names as the proof of concept, so its hdcd authorization still holds.
 const PREF = 'hdcpoc';
@@ -64,6 +65,9 @@ export class Bridge {
   daemon: StepState = new StepState();
   status: ServerStatus | null = null;
   busy: boolean = false;
+  keepAliveEnabled: boolean = false;
+  keepAliveActive: boolean = false;
+  keepAliveError: string = '';
   logText: string = '';
   onChange: () => void = () => {};
 
@@ -74,6 +78,7 @@ export class Bridge {
   mcpUrl: string = '';
   token: string = '';
   private linkKey: string = '';
+  private keepAlive: KeepAlive = new KeepAlive();
   private ctx: common.UIAbilityContext;
   private b64: util.Base64Helper = new util.Base64Helper();
   private startedAt: number = Date.now();
@@ -84,9 +89,15 @@ export class Bridge {
     this.server = (p.getSync('server', DEFAULT_SERVER) as string) || DEFAULT_SERVER;
     this.linkOverride = p.getSync('link', '') as string;
     this.deviceId = p.getSync('deviceId', '') as string;
-    this.mcpUrl = p.getSync('mcpUrl', '') as string;
+    const rawMcpUrl = p.getSync('mcpUrl', '') as string;
+    this.mcpUrl = this.fixMcpUrl(rawMcpUrl);
+    if (this.mcpUrl && this.mcpUrl !== rawMcpUrl) {
+      p.putSync('mcpUrl', this.mcpUrl);
+      p.flushSync();
+    }
     this.token = p.getSync('agentToken', '') as string;
     this.linkKey = p.getSync('linkKey', '') as string;
+    this.keepAliveEnabled = (p.getSync('keepAlive', false) as boolean) === true;
     if (this.deviceId) {
       this.pairing.step = Step.DONE;
     }
@@ -262,17 +273,33 @@ export class Bridge {
     }
     const r = JSON.parse(a.body) as Pairing;
     this.deviceId = r.deviceId;
-    this.mcpUrl = r.mcpUrl;
+    this.mcpUrl = this.fixMcpUrl(r.mcpUrl);
     this.token = r.token;
     this.linkKey = r.linkKey;
     const p = this.prefs();
     p.putSync('deviceId', r.deviceId);
-    p.putSync('mcpUrl', r.mcpUrl);
+    p.putSync('mcpUrl', this.mcpUrl);
     p.putSync('agentToken', r.token);
     p.putSync('linkKey', r.linkKey);
     p.flushSync();
     this.set(this.pairing, Step.DONE, '');
     this.log('paired: ' + r.deviceId.slice(0, 6));
+  }
+
+  private fixMcpUrl(url: string): string {
+    if (!url) {
+      return '';
+    }
+    // Older host versions returned the relay's loopback origin (127.0.0.1:8787) instead of the public server.
+    const isLoopback = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(url);
+    const serverIsLoopback = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(this.server);
+    if (isLoopback && !serverIsLoopback) {
+      const m = url.match(/^https?:\/\/[^/]+(\/.*)$/);
+      if (m) {
+        return this.server.replace(/\/+$/, '') + m[1];
+      }
+    }
+    return url;
   }
 
   private linkTarget(): string {
@@ -320,6 +347,9 @@ export class Bridge {
       }
       await this.ensureDaemon(client);
       await this.refresh();
+      if (this.keepAliveEnabled && !this.keepAlive.active) {
+        await this.startKeepAlive(false);
+      }
     } catch (e) {
       this.log('error: ' + (e instanceof Error ? e.message : JSON.stringify(e)));
       if (this.permit.step === Step.WORKING) {
@@ -404,8 +434,58 @@ export class Bridge {
     }
   }
 
+  private async startKeepAlive(promptPerms: boolean): Promise<boolean> {
+    const ok = await this.keepAlive.start(
+      this.ctx,
+      () => {
+        this.watchdogTick();
+      },
+      (s: string) => this.log(s),
+      promptPerms,
+    );
+    this.keepAliveActive = this.keepAlive.active;
+    this.keepAliveError = ok ? '' : this.keepAlive.lastError;
+    this.onChange();
+    return ok;
+  }
+
+  async setKeepAlive(on: boolean): Promise<boolean> {
+    const p = this.prefs();
+    if (!on) {
+      this.keepAliveEnabled = false;
+      p.putSync('keepAlive', false);
+      p.flushSync();
+      await this.keepAlive.stop(this.ctx, (s: string) => this.log(s));
+      this.keepAliveActive = false;
+      this.keepAliveError = '';
+      this.onChange();
+      return true;
+    }
+    const ok = await this.startKeepAlive(true);
+    this.keepAliveEnabled = ok;
+    p.putSync('keepAlive', ok);
+    p.flushSync();
+    this.onChange();
+    return ok;
+  }
+
+  private async watchdogTick(): Promise<void> {
+    this.keepAliveActive = this.keepAlive.active;
+    if (!this.paired || this.busy) {
+      return;
+    }
+    await this.refresh();
+    if (this.status && !this.status.online && !this.busy) {
+      this.log('watchdog: daemon offline, restarting via hdcd');
+      await this.start();
+    }
+  }
+
   /** Stops the daemon: the phone goes offline until the app is opened again. */
   async stopDaemon(): Promise<void> {
+    if (this.keepAlive.active || this.keepAliveEnabled) {
+      await this.setKeepAlive(false);
+    }
     let client: HdcClient | undefined;
     try {
       client = await this.shell();

@@ -22,6 +22,9 @@ class View {
   daemonDetail: string = '';
   online: boolean = false;
   busy: boolean = false;
+  keepAlive: boolean = false;
+  keepAliveActive: boolean = false;
+  keepAliveError: string = '';
   mcpUrl: string = '';
   token: string = '';
   server: string = '';
@@ -80,6 +83,9 @@ struct Index {
     v.daemonDetail = b.daemon.detail;
     v.online = b.status?.online ?? false;
     v.busy = b.busy;
+    v.keepAlive = b.keepAliveEnabled;
+    v.keepAliveActive = b.keepAliveActive;
+    v.keepAliveError = b.keepAliveError;
     v.mcpUrl = b.mcpUrl;
     v.token = b.token;
     v.server = b.server;
@@ -348,6 +354,36 @@ struct Index {
           .alignItems(HorizontalAlign.Start)
           .cardBox()
         }
+
+        // background watchdog (location continuous task)
+        Column({ space: 6 }) {
+          this.sectionTitle($r('app.string.section_keepalive'))
+          Row({ space: 12 }) {
+            Column({ space: 2 }) {
+              Text($r('app.string.keepalive_title')).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
+              if (this.v.keepAliveActive) {
+                Text($r('app.string.keepalive_active')).fontSize(12).fontColor($r('app.color.accent'))
+              } else if (this.v.keepAliveError === 'location_denied') {
+                Text($r('app.string.keepalive_denied')).fontSize(12).fontColor($r('app.color.warn'))
+              }
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.v.keepAlive })
+              .selectedColor($r('app.color.accent'))
+              .onChange((on: boolean) => {
+                if (on !== this.v.keepAlive) {
+                  this.bridge.setKeepAlive(on);
+                }
+              })
+          }
+          .width('100%')
+
+          Text($r('app.string.keepalive_body')).fontSize(13).fontColor($r('app.color.muted'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .cardBox()
 
         // notes
         Column({ space: 4 }) {

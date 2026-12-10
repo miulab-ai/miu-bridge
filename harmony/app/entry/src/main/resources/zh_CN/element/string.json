@@ -187,6 +187,30 @@
     {
       "name": "server",
       "value": "服务器"
+    },
+    {
+      "name": "perm_location_reason",
+      "value": "仅用于开启鸿蒙定位长时任务以保活后台看门狗、自动拉起掉线的守护进程，不保存也不上传任何位置信息。"
+    },
+    {
+      "name": "section_keepalive",
+      "value": "后台保活"
+    },
+    {
+      "name": "keepalive_title",
+      "value": "定位长时任务保活（看门狗）"
+    },
+    {
+      "name": "keepalive_body",
+      "value": "借鸿蒙定位长时任务（与 ClashBox 相同思路）让应用在后台保持活跃，每 45 秒巡检守护进程，掉线时自动连本地调试端口重启。坐标立即丢弃不上传；状态栏会常驻定位图标，重启手机后仍需打开一次应用。"
+    },
+    {
+      "name": "keepalive_active",
+      "value": "运行中（每 45 秒巡检守护进程）"
+    },
+    {
+      "name": "keepalive_denied",
+      "value": "需要授予位置权限（建议选「始终允许」）才能开启后台保活。"
     }
   ]
 }

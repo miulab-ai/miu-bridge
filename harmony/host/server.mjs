@@ -178,14 +178,18 @@ async function register(req, res) {
   registers.set(ip, [...recent, now]);
   const name = String(body.name ?? "").trim().slice(0, 60) || "HarmonyOS phone";
   const origin = PUBLIC_ORIGIN ? new URL(PUBLIC_ORIGIN) : null;
-  // The relay names the MCP URL after the address it was asked on, so it is asked as the app's address.
+  const pubProto = origin ? origin.protocol.replace(":", "") : String(req.headers["x-forwarded-proto"] ?? "http").split(",")[0].trim();
+  const pubHost = origin ? origin.host : String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost").split(",")[0].trim();
+  const pubOrigin = `${pubProto}://${pubHost}`;
+  // Node's fetch ignores the forbidden Host header and sends RELAY_URL's authority (127.0.0.1:8787),
+  // so rewrite the returned MCP URL onto the public origin the app reached us on.
   const answer = await fetch(`${RELAY_URL}/api/phones`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-Forwarded-For": ip,
-      "X-Forwarded-Proto": origin ? origin.protocol.replace(":", "") : String(req.headers["x-forwarded-proto"] ?? "http"),
-      Host: origin ? origin.host : String(req.headers.host ?? "localhost"),
+      "X-Forwarded-Proto": pubProto,
+      "X-Forwarded-Host": pubHost,
     },
     // Its own hardware space, so a phone's Android and HarmonyOS registrations never collide.
     body: JSON.stringify({ name, hardware: sha256(`harmony:${hardware}`).slice(0, 48) }),
@@ -193,6 +197,7 @@ async function register(req, res) {
   });
   const reg = await answer.json().catch(() => ({}));
   if (!answer.ok || !reg.deviceId) throw new HttpError(answer.status === 429 ? 429 : 502, reg.code ?? "relay_failed", reg.error ?? "the relay did not register the phone");
+  const mcpUrl = reg.mcpUrl ? `${pubOrigin}${new URL(reg.mcpUrl).pathname}` : `${pubOrigin}/d/${reg.deviceId}/mcp`;
   const linkKey = randomB64(32);
   const token = newToken();
   db.prepare(`INSERT INTO phones (id, device_key, link_key_hash, token, name, created_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -202,7 +207,7 @@ async function register(req, res) {
   const was = live.get(reg.deviceId);
   if (was) was.link.close("the phone was paired again");
   log(reg.deviceId.slice(0, 6), `paired (${name})`);
-  send(res, 200, { deviceId: reg.deviceId, mcpUrl: reg.mcpUrl, linkKey, token });
+  send(res, 200, { deviceId: reg.deviceId, mcpUrl, linkKey, token });
 }
 
 async function handle(req, res) {

@@ -187,6 +187,30 @@
     {
       "name": "server",
       "value": "Server"
+    },
+    {
+      "name": "perm_location_reason",
+      "value": "Used only to keep the background watchdog awake so the daemon stays online; coordinates are never stored or sent."
+    },
+    {
+      "name": "section_keepalive",
+      "value": "Background watchdog"
+    },
+    {
+      "name": "keepalive_title",
+      "value": "Keep alive with location"
+    },
+    {
+      "name": "keepalive_body",
+      "value": "Uses HarmonyOS location continuous task to keep the app awake in the background and automatically restart the daemon if it drops. Location data is discarded immediately. Shows a status-bar location icon and still does not survive phone reboot."
+    },
+    {
+      "name": "keepalive_active",
+      "value": "Running (checks daemon every 45s)"
+    },
+    {
+      "name": "keepalive_denied",
+      "value": "Location permission is required to enable background watchdog."
     }
   ]
 }
