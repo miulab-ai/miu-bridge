@@ -983,13 +983,15 @@ $where
 Token: $token
 The token is the key to the phone. Keep it secret.
 
+Prefer scripts over one-action-per-turn calls: batching planned steps in a script (via the SDK, or via phone_script over MCP) is much faster and keeps long snapshots out of your context.
+
 Connect either way; the tools are the same:
-1. As an MCP server (Streamable HTTP) at the address, with the header "Authorization: Bearer <token>".
-   Claude Code: claude mcp add --transport http phone "$url" --header "Authorization: Bearer $token"
-2. From scripts in your own sandbox, with the SDK (Python or JavaScript). Guide: $relay/sdk/
+1. From scripts in your own sandbox (recommended when you have a shell), with the SDK (Python or JavaScript). Guide: $relay/sdk/
    export MIU_BRIDGE_URL="$url"
    export MIU_BRIDGE_TOKEN="$token"
    export MIU_BRIDGE_E2E=1   # optional: end-to-end encryption, so the relay cannot read what passes
+2. As an MCP server (Streamable HTTP) at the address, with the header "Authorization: Bearer <token>" — prefer phone_script to run planned steps in one call.
+   Claude Code: claude mcp add --transport http phone "$url" --header "Authorization: Bearer $token"
 If you call the address with your own HTTP client, send a User-Agent header that names it.
         """.trim()
     }
