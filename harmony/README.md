@@ -16,6 +16,8 @@ agent ──MCP──▶ relay (hk.jinshang.ai, relay/selfhost) ──WebSocket�
 
 - **app** (`app/`, ArkTS): connects to the phone's own hdcd over loopback (wireless debugging), gets a shell,
   pairs with the server, and starts the daemon. Needed again only after a reboot; opening it is idempotent.
+  Includes an optional background watchdog toggle using a HarmonyOS `LOCATION` continuous task to check and
+  restart the daemon every 45 s if it ever drops.
 - **daemon** (`daemon/miu_daemon.sh`): an mksh coprocess around `openssl s_client`. One outbound TLS connection
   to port 443, upgraded from HTTP so it passes the reverse proxy; the server certificate is checked against
   the bundled ISRG roots. Runs commands one at a time.

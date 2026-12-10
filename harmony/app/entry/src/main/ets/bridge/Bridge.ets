@@ -508,12 +508,14 @@ export class Bridge {
       'Address: ' + url + '\n' +
       'Token: ' + t + '\n' +
       'The token is the key to the phone. Keep it secret.\n\n' +
+      'Prefer scripts over one-action-per-turn calls: batching planned steps in a script (via the SDK, or via ' +
+      'phone_script over MCP) is much faster and keeps long snapshots out of your context.\n\n' +
       'Connect either way; the tools are the same:\n' +
-      '1. As an MCP server (Streamable HTTP) at the address, with the header "Authorization: Bearer <token>".\n' +
-      '   Claude Code: claude mcp add --transport http phone "' + url + '" --header "Authorization: Bearer ' + t + '"\n' +
-      '2. From scripts in your own sandbox, with the SDK (Python or JavaScript). Guide: ' + this.server + '/sdk/\n' +
+      '1. From scripts in your own sandbox (recommended when you have a shell), with the SDK (Python or JavaScript). Guide: ' + this.server + '/sdk/\n' +
       '   export MIU_BRIDGE_URL="' + url + '"\n' +
       '   export MIU_BRIDGE_TOKEN="' + t + '"\n' +
+      '2. As an MCP server (Streamable HTTP) at the address, with the header "Authorization: Bearer <token>" — prefer phone_script to run planned steps in one call.\n' +
+      '   Claude Code: claude mcp add --transport http phone "' + url + '" --header "Authorization: Bearer ' + t + '"\n' +
       'If you call the address with your own HTTP client, send a User-Agent header that names it.';
   }
 }

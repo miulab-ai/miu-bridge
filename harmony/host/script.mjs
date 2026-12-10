@@ -27,14 +27,22 @@ export const SPEC = {
 export const GUIDE = `
 ## Many steps in one call
 
-\`phone_script\` runs JavaScript that calls the other tools. One script does every step you can already plan and
-returns only what it prints, which is faster and keeps long snapshots out of your context.
+Prefer \`phone_script\` over calling individual tools one turn at a time. \`phone_script\` runs JavaScript that calls
+the other tools: one script does every step you can already plan and returns only what it prints, which is much
+faster and keeps long snapshots out of your context.
 
+- Put in as many steps as you can plan now: one action on an unfamiliar screen, the whole flow on a known one.
+  Stop to look only when what you see would change what you do next.
 - \`call(name, args)\` runs a tool and returns its result; it throws if the tool fails. The JavaScript SDK's
   \`phone\` object works too, without \`await\`: \`phone.tap('text=Send')\`, \`phone.type('hello', 'role=input')\`.
-- Every action returns a \`snapshot\` string; \`findRef(snapshot, /pattern/)\` gives the ref of its first matching line.
-- \`print(value)\` adds to the output, \`sleep(ms)\` waits, \`return value\` ends the script. Steps already done are
-  not undone when a script fails, so print progress as you go.
+- Name elements with selectors, which need no snapshot. Every action returns a \`snapshot\` string;
+  \`findRef(snapshot, /pattern/)\` gives the ref of its first matching line, or null.
+- \`phone_launch\` returns when the app's first screen is there. Content that loads later needs
+  \`call('phone_wait', {target: ...})\` before you read or tap it.
+- \`print(value)\` adds to the output, \`sleep(ms)\` waits, \`return value\` ends the script. End by printing what
+  you need next: the facts you were after, or the lines you will act on.
+- Steps already done are not undone when a script fails; the error says how many succeeded and carries what
+  was printed, so print progress as you go.
 `;
 
 const PRELUDE = `
