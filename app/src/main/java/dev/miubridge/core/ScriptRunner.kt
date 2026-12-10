@@ -122,8 +122,9 @@ class ScriptRunner(private val context: Context, private val tools: CommandHandl
         val GUIDE = """
             ## Many steps in one call
 
-            `phone_script` runs JavaScript on the phone that calls the other tools. One script does every step you can
-            already plan and returns only what it prints, which is faster and keeps long snapshots out of your context.
+            Prefer `phone_script` over calling individual tools one turn at a time. `phone_script` runs JavaScript on the
+            phone that calls the other tools: one script does every step you can already plan and returns only what it
+            prints, which is much faster and keeps long snapshots out of your context.
 
             - Put in as many steps as you can plan now: one action on an unfamiliar screen, the whole flow on a known
               one. Stop to look only when what you see would change what you do next.
