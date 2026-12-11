@@ -639,7 +639,10 @@ class PhoneController(private val context: Context) : CommandHandler {
             val waited = SystemClock.elapsedRealtime() - start
             val loading = snap.busy && before?.busy != true && waited < LOADING_WAIT_MS
             val unchanged = before != null && snap.text == before.text && waited < UNCHANGED_WAIT_MS
-            if (!loading && !unchanged) return snap.also { stillLoading = it.busy && before?.busy != true }
+            // An Activity transition briefly leaves the display with no elements before the new
+            // window inflates its views; wait the same window before accepting a tree-less screen.
+            val blankTransition = before != null && before.refs.isNotEmpty() && snap.refs.isEmpty() && waited < UNCHANGED_WAIT_MS
+            if (!loading && !unchanged && !blankTransition) return snap.also { stillLoading = it.busy && before?.busy != true }
             delay(250)
         }
     }

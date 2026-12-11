@@ -20,9 +20,26 @@ EOF
 the 300-second limit of one script.
 
 The script runs in Node.js (ESM) on this machine, not on the phone: `await import("node:fs/promises")`
-and the like work. Every invocation is a new process: the phone stays as it is, JavaScript
-variables do not. Nothing is printed unless the script prints it. `phone` is the only entrance to
-the phone; only what is listed here exists.
+and the like work. Every invocation is a new process and a separate tool call: the phone stays as it
+is, JavaScript variables do not. Nothing is printed unless the script prints it, and every
+`console.log(screen)` prints the full element tree into output. A multi-step flow (wait, loop
+`swipe("up")` until a target line appears, filter `screen.lines` before printing, `key("back")`) can
+run in one script:
+
+```bash
+miu-bridge nodejs <<'EOF'
+await phone.openUrl("...");
+await new Promise((r) => setTimeout(r, 2500));
+let s = await phone.snapshot();
+const body = s.texts().find((t) => t.length > 80);
+for (let i = 0; i < 4 && !/Published|编辑于|天前/.test(s.text); i++) {
+  s = await phone.swipe("up");
+}
+console.log(body, "\n---", s.lines.filter((l) => /Published|编辑于|天前|评论/.test(l)).join("\n"));
+EOF
+```
+
+`phone` is the only entrance to the phone; only what is listed here exists.
 
 ## The phone
 
