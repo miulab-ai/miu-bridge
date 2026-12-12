@@ -78,8 +78,7 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
     }
 
     /** The apps on the background display that are not also open on the owner's screen: their sound is taken. */
-    private fun followSound() {
-        val all = tasks.list()
+    private fun followSound(all: List<Tasks.Entry> = tasks.list()) {
         val d = screen.displayId
         val elsewhere = all.filter { it.displayId != d }.flatMap { it.packages }.toSet()
         audio.follow(all.filter { it.displayId == d }.flatMap { it.packages }.distinct().filter { it !in elsewhere })
@@ -97,12 +96,14 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
             keyboardFollowsLock(r.optBoolean("locked"))
             // Marked before the display wakes: waking it is what lets a frozen app run again, and
             // the mark is what keeps it running after (see KeepRunning).
-            val open = openPackages()
+            val d = display()
+            val all = tasks.list()
+            val open = all.filter { it.displayId == d }.flatMap { it.packages }.distinct()
             keepRunning.cover(open)
-            var woke = wake(display())
+            var woke = wake(d)
             if (keepRunning.anyFrozen(open)) woke = thaw(open)
-            followSound()
-            ok().put("woke", woke).put("display", display()) to null
+            followSound(all)
+            ok().put("woke", woke).put("display", d) to null
         }
         "sleep" -> ok().put("slept", screen.turn(on = false)) to null
         "protected" -> ok().put("windows", org.json.JSONArray(SecureWindows.on(display()))) to null
@@ -181,7 +182,7 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
         val after = tasks.list()
         val top = after.firstOrNull { it.displayId == d }
         top?.let { keepRunning.cover(it.packages) }
-        followSound()
+        followSound(after)
         val strayed = pkg != null && top?.packages?.contains(pkg) != true &&
             after.firstOrNull { it.displayId == 0 }?.packages?.contains(pkg) == true
         return ok().put("package", top?.packages?.firstOrNull()).put("onMainDisplay", strayed)
@@ -246,10 +247,6 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
         }
         return woke
     }
-
-    /** The apps open on the background display, topmost first. */
-    private fun openPackages(): List<String> =
-        tasks.list().filter { it.displayId == screen.displayId }.flatMap { it.packages }.distinct()
 
     private fun display(): Int = screen.displayId.takeIf { it > 0 } ?: throw HelperFailure("background display not created")
 

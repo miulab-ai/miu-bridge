@@ -111,6 +111,33 @@ class SnapshotFormatterTest {
     }
 
     @Test
+    fun verifyNodeAcceptsMatchingAndRejectsRecycledOrMovedDuplicates() {
+        val snap = SnapshotFormatter.format("display #2 1080x2340", "com.android.settings", listOf(UiWindow("Settings", tree)), 1080, 2340)
+        // e1 is a clickable container with borrowed text from children ("Wi-Fi · 已连接 Home")
+        val e1 = snap.refs["e1"]!!
+        assertTrue(e1.borrowed)
+        val sameRow = tree.children[0].copy(top = 150, bottom = 350) // shifted down 50px
+        val verified = SnapshotFormatter.verifyNode(sameRow, e1, 1080, 2340, unique = true)
+        assertEquals(250, verified?.y)
+        assertEquals("Wi-Fi · 已连接 Home", verified?.name)
+        // Non-unique ref that moved must fall back (returns null)
+        assertEquals(null, SnapshotFormatter.verifyNode(sameRow, e1, 1080, 2340, unique = false))
+        // Recycled row showing another item must be rejected
+        val recycled = tree.children[0].copy(
+            children = listOf(box(40, 120, 600, 180).copy(className = "android.widget.TextView", text = "蓝牙")),
+        )
+        assertEquals(null, SnapshotFormatter.verifyNode(recycled, e1, 1080, 2340, unique = true))
+
+        // e6 is a button with its own label ("确定")
+        val e6 = snap.refs["e6"]!!
+        assertFalse(e6.borrowed)
+        val enabledNow = box(0, 2200, 1080, 2400).copy(className = "android.widget.Button", text = "确定", enabled = true)
+        val v6 = SnapshotFormatter.verifyNode(enabledNow, e6, 1080, 2340, unique = true)
+        assertEquals(true, v6?.enabled)
+        assertEquals(2270, v6?.y)
+    }
+
+    @Test
     fun emptyDisplaySaysSo() {
         val snap = SnapshotFormatter.format("h", null, emptyList(), 100, 100)
         assertTrue(snap.text.contains("phone_launch"))

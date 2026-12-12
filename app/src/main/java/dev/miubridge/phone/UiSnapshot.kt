@@ -37,6 +37,7 @@ data class UiWindow(val title: String?, val root: UiNode)
 data class UiRef(
     val x: Int, val y: Int, val handle: Any?,
     val role: String = "", val name: String? = null, val id: String? = null, val enabled: Boolean = true,
+    val borrowed: Boolean = false,
 ) {
     fun sameElementAs(other: UiRef) = role == other.role && name == other.name && id == other.id
 }
@@ -175,7 +176,7 @@ object SnapshotFormatter {
                     val name = own ?: borrowed
                     if (reading && own != null && own.length > MAX_LABEL) budget -= own.length
                     val id = node.viewId?.substringAfter(":id/")?.takeIf { it.isNotBlank() }
-                    refs[ref] = UiRef(x, y, node.handle, role(node), name, id, node.enabled)
+                    refs[ref] = UiRef(x, y, node.handle, role(node), name, id, node.enabled, borrowed = own == null && borrowed != null)
                     if (parentRef != null) parents[ref] = parentRef
                     nextParent = ref
                     lines += line(node, ref, depth, name, x, y)
@@ -196,6 +197,38 @@ object SnapshotFormatter {
         }
         if (omitted > 0) lines += "… $omitted more elements omitted; scroll, or use phone_screenshot"
         return UiSnapshot(lines.joinToString("\n"), packageName, refs, unreadable && windows.isEmpty(), busy, parents)
+    }
+
+    /**
+     * Checks whether a single refreshed [node] still represents [known] on a [width]x[height]
+     * screen, returning the updated [UiRef] or null if a full-screen snapshot is needed to confirm.
+     */
+    fun verifyNode(node: UiNode, known: UiRef, width: Int, height: Int, unique: Boolean): UiRef? {
+        if (!node.visible) return null
+        val w = node.right - node.left
+        val h = node.bottom - node.top
+        if (w <= 0 || h <= 0) return null
+        // Require a label or resource id so an anonymous container cannot be silently recycled.
+        if (known.name == null && known.id == null) return null
+        // Long reading-text labels depend on the whole-screen text budget; fall back to a full snapshot.
+        if (known.name != null && known.name.length > MAX_LABEL) return null
+        val r = role(node)
+        val id = node.viewId?.substringAfter(":id/")?.takeIf { it.isNotBlank() }
+        if (r != known.role || id != known.id) return null
+        val own = label(node, MAX_LABEL)
+        val actionable = node.clickable || node.longClickable || node.checkable
+        val name = if (known.borrowed) {
+            if (own != null || !actionable) return null
+            gatherText(node.children)
+        } else {
+            own
+        }
+        if (name != known.name) return null
+        val x = (maxOf(node.left, 0) + minOf(node.right, width)) / 2
+        val y = (maxOf(node.top, 0) + minOf(node.bottom, height)) / 2
+        if (x !in 0 until width || y !in 0 until height) return null
+        if (!unique && (x != known.x || y != known.y)) return null
+        return UiRef(x, y, node.handle, r, name, id, node.enabled, known.borrowed)
     }
 
     private fun line(n: UiNode, ref: String, depth: Int, label: String?, x: Int, y: Int): String = buildString {

@@ -68,6 +68,14 @@ class PhoneController(private val context: Context) : CommandHandler {
     @Volatile private var helper: HelperClient? = null
     @Volatile private var screen: Screen? = null
     @Volatile private var lastSnapshot: UiSnapshot? = null
+    @Volatile private var lastWakeAt = 0L
+    @Volatile private var lastWakeLocked: Boolean? = null
+    @Volatile private var lastWakeInteractive: Boolean? = null
+    @Volatile private var protectedDisplay = -1
+    @Volatile private var protectedPkg: String? = null
+    @Volatile private var protectedWindowVer = -1L
+    @Volatile private var protectedCheckedAt = 0L
+    @Volatile private var lastProtected: List<String> = emptyList()
 
     private class Screen(val id: Int, val width: Int, val height: Int, val dpi: Int)
     private class BadRequest(message: String, val code: String = "bad_request") : Exception(message)
@@ -115,6 +123,7 @@ class PhoneController(private val context: Context) : CommandHandler {
         helper = null
         screen = null
         lastSnapshot = null
+        resetCaches()
         ScreenReaderService.targetDisplay = -1
         screenKeeper.release()
         _state.update { it.copy(shellReady = false, message = context.getString(R.string.phone_closed)) }
@@ -199,13 +208,29 @@ class PhoneController(private val context: Context) : CommandHandler {
         }
         // The background display sleeps when the phone does; wake it (and only it) before working on it.
         if (!passive && name in PhoneSpecs.all) helper?.let { h ->
-            runCatching { h.call("wake", JSONObject().put("locked", deviceLocked())).json.optInt("display", -1) }.getOrNull()?.let { id ->
-                val s = screen
-                // The helper makes the display anew when the phone locks or unlocks; the open apps move with it.
-                if (s != null && id > 0 && id != s.id) {
-                    screen = Screen(id, s.width, s.height, s.dpi)
-                    ScreenReaderService.targetDisplay = id
-                    left = true
+            val locked = deviceLocked()
+            val interactive = deviceInteractive()
+            val now = SystemClock.elapsedRealtime()
+            val needWake = left || screen == null ||
+                name == "phone_launch" || name == "phone_open_url" || name == "phone_takeback" ||
+                locked != lastWakeLocked || interactive != lastWakeInteractive ||
+                now - lastWakeAt >= WAKE_FRESH_MS
+            if (needWake) {
+                CallTiming.measure("wake_ms") {
+                    runCatching { h.call("wake", JSONObject().put("locked", locked)).json.optInt("display", -1) }.getOrNull()
+                }?.let { id ->
+                    lastWakeAt = SystemClock.elapsedRealtime()
+                    lastWakeLocked = locked
+                    lastWakeInteractive = interactive
+                    val s = screen
+                    // The helper makes the display anew when the phone locks or unlocks; the open apps move with it.
+                    if (s != null && id > 0 && id != s.id) {
+                        screen = Screen(id, s.width, s.height, s.dpi)
+                        ScreenReaderService.targetDisplay = id
+                        protectedDisplay = -1
+                        lastProtected = emptyList()
+                        left = true
+                    }
                 }
             }
         }
@@ -235,7 +260,7 @@ class PhoneController(private val context: Context) : CommandHandler {
                     "Apps that were open on it were closed by that, not by a crash. Launch what you need again.",
             )
         }
-        if (result is CommandResult.Ok && name in RETURNS_SCREEN && !passive) shielded(result)
+        if (result is CommandResult.Ok && name in RETURNS_SCREEN && !passive) shielded(name, result)
         result
     } catch (e: BadRequest) {
         CommandResult.Error(e.message ?: "bad request", e.code)
@@ -250,18 +275,55 @@ class PhoneController(private val context: Context) : CommandHandler {
     /**
      * Says so in a result when a window in front is protected from capture (FLAG_SECURE): on the
      * background display it is black in screenshots and in the hand-off video (see SecureWindows).
+     * Reuses the last check while the display, package, and window set have not changed so same-page
+     * actions do not fork `dumpsys window windows` on every call.
      */
-    private suspend fun shielded(result: CommandResult.Ok) {
-        val h = helper ?: return
-        val windows = runCatching { withContext(Dispatchers.IO) { h.call("protected", timeoutMs = 6_000) } }.getOrNull()
-            ?.json?.optJSONArray("windows") ?: return
-        if (windows.length() == 0) return
-        val names = (0 until windows.length()).map { windows.getString(it) }
+    private suspend fun shielded(name: String, result: CommandResult.Ok) {
+        val s = screen ?: return
+        val svc = ScreenReaderService.current.value
+        val pkg = result.payload.optString("package").takeIf { it.isNotEmpty() && it != "null" }
+        val ver = svc?.windowVersion ?: -1L
+        val now = SystemClock.elapsedRealtime()
+        val mustCheck = svc == null ||
+            name == "phone_launch" || name == "phone_open_url" ||
+            s.id != protectedDisplay ||
+            pkg != protectedPkg ||
+            ver != protectedWindowVer ||
+            lastProtected.isNotEmpty() ||
+            lastSnapshot?.unreadable == true ||
+            now - protectedCheckedAt >= PROTECTED_TTL_MS
+        val names = if (mustCheck) {
+            val h = helper ?: return
+            val windows = CallTiming.measure("protected_ms") {
+                runCatching { withContext(Dispatchers.IO) { h.call("protected", timeoutMs = 6_000) } }.getOrNull()
+            }?.json?.optJSONArray("windows") ?: return
+            val found = (0 until windows.length()).map { windows.getString(it) }
+            protectedDisplay = s.id
+            protectedPkg = pkg
+            protectedWindowVer = ver
+            protectedCheckedAt = now
+            lastProtected = found
+            found
+        } else {
+            lastProtected
+        }
+        if (names.isEmpty()) return
         val text = "Protected from capture (FLAG_SECURE): ${names.joinToString()}. On the background display it is black " +
             "in screenshots and in the video of a hand-off link, and taps and keys sent to it do not reach it; its " +
             "elements still read here. Only the phone's own screen shows and operates it (phone_handoff)."
         result.payload.put("protected", JSONArray(names))
         result.payload.put("notice", result.payload.optString("notice").let { if (it.isEmpty()) text else "$it\n$text" })
+    }
+
+    private fun resetCaches() {
+        lastWakeAt = 0L
+        lastWakeLocked = null
+        lastWakeInteractive = null
+        protectedDisplay = -1
+        protectedPkg = null
+        protectedWindowVer = -1L
+        protectedCheckedAt = 0L
+        lastProtected = emptyList()
     }
 
     /**
@@ -529,6 +591,8 @@ class PhoneController(private val context: Context) : CommandHandler {
 
     private fun deviceLocked(): Boolean = context.getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
 
+    private fun deviceInteractive(): Boolean = context.getSystemService(android.os.PowerManager::class.java).isInteractive
+
     /** A recording of the background display, with the apps' sound (see the helper's Recorder). */
     private suspend fun record(params: JSONObject, video: Boolean): CommandResult {
         val most = if (video) 60 else 120
@@ -703,7 +767,7 @@ class PhoneController(private val context: Context) : CommandHandler {
     private suspend fun point(p: JSONObject): Pair<Int, Int> {
         val s = requireScreen()
         val target = p.optString("ref")
-        if (target.isNotBlank()) return locate(target).let { l ->
+        if (target.isNotBlank()) return CallTiming.measure("locate_ms") { locate(target) }.let { l ->
             // Land a few pixels off the centre, never on the same dot twice.
             if (pace == "fast") l.x to l.y
             else (l.x + (-3..3).random()).coerceIn(0, s.width - 1) to (l.y + (-3..3).random()).coerceIn(0, s.height - 1)
@@ -734,22 +798,27 @@ class PhoneController(private val context: Context) : CommandHandler {
         val entry: UiRef = if (key != null) {
             val before = lastSnapshot ?: throw BadRequest("unknown ref $target; refs come from the latest snapshot, call phone_snapshot", "not_found")
             val known = before.refs[key] ?: throw BadRequest("unknown ref $target; refs come from the latest snapshot, call phone_snapshot", "not_found")
-            val now = fresh()
             val wasOneOf = before.refs.values.count { it.sameElementAs(known) }
-            // The same live node is not enough: lists reuse a row's node for another item as they scroll.
-            // It must still show the same element, and one of several alike must not have moved.
-            val node = known.handle as? AccessibilityNodeInfo
-            val kept = node?.let { h -> now.refs.values.firstOrNull { it.handle == h } }
-                ?.takeIf { it.sameElementAs(known) && (wasOneOf == 1 || (it.x == known.x && it.y == known.y)) }
-            if (kept != null) kept
+            // Fast path: refresh the live node directly (~2 ms) instead of re-reading the whole screen.
+            val fast = withContext(Dispatchers.IO) { svc.verifyRef(s.id, s.width, s.height, known, unique = wasOneOf == 1) }
+            if (fast != null) fast
             else {
-                // The node now shows something else, or the app replaced it. Its role, name and id are
-                // what is left to recognise it by, and only when nothing else on the screen shares them.
-                val same = now.refs.values.filter { it.sameElementAs(known) }
-                when {
-                    same.size == 1 && wasOneOf == 1 -> same.single()
-                    same.isEmpty() -> throw BadRequest("${describe(key, known)} is no longer on the screen; take a new phone_snapshot", "not_found")
-                    else -> throw BadRequest("the screen changed and ${describe(key, known)} can no longer be told apart from ${same.size} similar elements; take a new phone_snapshot", "ambiguous")
+                val now = fresh()
+                // The same live node is not enough: lists reuse a row's node for another item as they scroll.
+                // It must still show the same element, and one of several alike must not have moved.
+                val node = known.handle as? AccessibilityNodeInfo
+                val kept = node?.let { h -> now.refs.values.firstOrNull { it.handle == h } }
+                    ?.takeIf { it.sameElementAs(known) && (wasOneOf == 1 || (it.x == known.x && it.y == known.y)) }
+                if (kept != null) kept
+                else {
+                    // The node now shows something else, or the app replaced it. Its role, name and id are
+                    // what is left to recognise it by, and only when nothing else on the screen shares them.
+                    val same = now.refs.values.filter { it.sameElementAs(known) }
+                    when {
+                        same.size == 1 && wasOneOf == 1 -> same.single()
+                        same.isEmpty() -> throw BadRequest("${describe(key, known)} is no longer on the screen; take a new phone_snapshot", "not_found")
+                        else -> throw BadRequest("the screen changed and ${describe(key, known)} can no longer be told apart from ${same.size} similar elements; take a new phone_snapshot", "ambiguous")
+                    }
                 }
             }
         } else {
@@ -871,6 +940,7 @@ class PhoneController(private val context: Context) : CommandHandler {
         val made = client.call("display", JSONObject().put("width", width).put("height", height).put("dpi", dpi).put("locked", deviceLocked())).json
         val id = made.getInt("display")
         helper = client
+        resetCaches()
         // A helper that outlived this process keeps the display it already made; go by what it reports.
         screen = Screen(id, made.optInt("width", width), made.optInt("height", height), made.optInt("dpi", dpi))
         ScreenReaderService.targetDisplay = id
@@ -1036,6 +1106,8 @@ class PhoneController(private val context: Context) : CommandHandler {
         private const val REST_AFTER_MS = 10 * 60_000L
         private const val LEAVE_AFTER_MS = 60_000L
         private const val BACK_IN_FRONT_MS = 2_000L
+        private const val WAKE_FRESH_MS = 3_000L
+        private const val PROTECTED_TTL_MS = 15_000L
         /** How long a result waits for a progress indicator the action started. */
         private const val LOADING_WAIT_MS = 4_500L
         /** How long an action that changed nothing is given to show its effect. */
