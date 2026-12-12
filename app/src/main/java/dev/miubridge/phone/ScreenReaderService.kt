@@ -26,6 +26,18 @@ class ScreenReaderService : AccessibilityService() {
     @Volatile var windowVersion = 0L
         private set
 
+    // Last 3 event timestamps on the target display, for detecting continuously animating screens (e.g. video).
+    @Volatile private var eventAt0 = 0L
+    @Volatile private var eventAt1 = 0L
+    @Volatile private var eventAt2 = 0L
+
+    /** True when the target display is already streaming continuous events (playing video, live ticker). */
+    fun isNoisy(now: Long = SystemClock.uptimeMillis()): Boolean {
+        val latest = eventAt0
+        val oldest = eventAt2
+        return latest > 0 && oldest > 0 && now - latest <= 250L && latest - oldest <= 600L
+    }
+
     private var targetWindowIds: Set<Int> = emptySet()
     private var idsRefreshedAt = 0L
 
@@ -61,6 +73,9 @@ class ScreenReaderService : AccessibilityService() {
             }
         }
         if (windowId in targetWindowIds) {
+            eventAt2 = eventAt1
+            eventAt1 = eventAt0
+            eventAt0 = now
             lastEventAt = now
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED

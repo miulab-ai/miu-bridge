@@ -1,36 +1,14 @@
 # miu-bridge
 
-Operate the apps on the owner's Android phone from a script. The apps run on a background display
-the owner does not see, with the accounts the owner is logged in to. Call `help()` or
-`help("phone.tap")` in a script to print signatures and options of what is named below; it prints
-by itself.
+Operate the apps on the owner's Android phone from a Node.js (ESM) script. Apps run on a background
+display the owner does not see, with their logged-in accounts. Call `help()` or `help("phone.tap")`
+inside a script for full signatures and error codes.
 
 ## Run scripts
 
 ```bash
 miu-bridge nodejs <<'EOF'
-const screen = await phone.launch("com.android.settings");
-console.log(screen);
-await phone.tap("text=Network");
-console.log(await phone.wait("text=Wi-Fi"));
-EOF
-```
-
-`miu-bridge nodejs -e '<code>'` and `miu-bridge nodejs file.mjs` also work; `--timeout 600` raises
-the 300-second limit of one script.
-
-The script runs in Node.js (ESM) on this machine, not on the phone: `await import("node:fs/promises")`
-and the like work. Every invocation is a new process and a separate tool call: the phone stays as it
-is, JavaScript variables do not. Nothing is printed unless the script prints it, and every
-`console.log(screen)` prints the full element tree into output. A multi-step flow (wait, loop
-`swipe("up")` until a target line appears, filter `screen.lines` before printing, `key("back")`) can
-run in one script:
-
-```bash
-miu-bridge nodejs <<'EOF'
-await phone.openUrl("...");
-await new Promise((r) => setTimeout(r, 2500));
-let s = await phone.snapshot();
+let s = await phone.openUrl("...");
 const body = s.texts().find((t) => t.length > 80);
 for (let i = 0; i < 4 && !/Published|编辑于|天前/.test(s.text); i++) {
   s = await phone.swipe("up");
@@ -39,75 +17,42 @@ console.log(body, "\n---", s.lines.filter((l) => /Published|编辑于|天前|评
 EOF
 ```
 
-`phone` is the only entrance to the phone; only what is listed here exists.
+`-e '<code>'`, `file.mjs`, and `--timeout 600` (default 300 s) also work. Each invocation is a fresh
+Node process (the phone stays as it is; JS variables do not) and costs one full turn, so chain a
+multi-step flow (open, wait, swipe loop, filter `s.lines`, `key("back")`) in one script. Nothing is
+printed unless logged; every `console.log(screen)` dumps the full tree. `phone` is the only entrance.
 
 ## The phone
 
-- Looking: `status()`, `apps(word?)`, `snapshot()`, `screenshot()`
-- Getting somewhere: `launch(package)`, `openUrl(url)`, `key("back" | "enter" | "home")`
-- Acting: `tap(target)`, `longPress(target)`, `type(text, target?)`, `swipe(direction)`
-- Waiting: `wait(target, { state?: "visible" | "gone", timeoutMs? })`
-- The owner: `handoff()`, `takeback()`
-- Notes about apps on this phone: `notes()`, `readNotes(name)`, `learn(name, fact)`, `forget(name, fact)`
-- Many steps in one request, run on the phone: `script(js)`
+- Looking: `status()`, `apps(word?)`, `snapshot(opts?)`, `screenshot()`
+- Navigating: `launch(package, opts?)`, `openUrl(url, opts?)`, `key("back" | "enter" | "home", opts?)`
+- Acting: `tap(target, opts?)`, `longPress(target, opts?)`, `type(text, target?, opts?)`, `swipe(dir | coords, opts?)`
+- Waiting: `wait(target, { state?: "visible" | "gone", timeoutMs?, screenshot? })`
+- Audio/video: `record(seconds)` (1–60 s `.mp4` with app sound), `listen(seconds)` (1–120 s `.m4a`)
+- Owner hand-off: `handoff()`, `takeback()`
+- App notes on phone: `notes()`, `readNotes(name)`, `learn(name, fact, opts?)`, `forget(name, fact)`
+- On-phone batch: `script(js)`
 
-Every action returns a `Screen`, the screen after it. `console.log(screen)` prints it:
+Every action waits for the screen to settle (up to ~4.5 s if a spinner appears) and **returns the new
+`Screen`** directly — do not follow an action with a fixed `sleep()` or a redundant `snapshot()`.
+`Screen` fields: `.text`, `.lines`, `.texts()`, `.find(regex)` (ref), `.package`, `.done`, `.warning`,
+`.notice`, `.loading`, `.restarted`, `.protected`, `.screenshot`. Each line has `[e5] role "label" @x,y #id`
+where `@x,y` is already in phone pixels. `type(text, target?)` replaces the input's text; `swipe("up")`
+scrolls down.
 
-```
-com.android.settings
-[e5] button "Network & internet" @540,620 #network
-[e6] text "Wi-Fi, mobile, hotspot" @540,680
-```
+## Elements, screenshots, and sound
 
-The first line is the app in front; then one line per element: ref, role, `"label"`, `@x,y` (its
-centre, in the phone's pixels), `#id`. A `Screen` also has `.text`, `.lines`, `.texts()`,
-`.find(regex)` (a ref), `.package`, `.done`, `.warning`, `.notice`, `.loading`, `.restarted`, `.protected`,
-`.screenshot`.
-
-`type(text, target?)` replaces the text of an input. `swipe("up")` shows what is further down.
-`launch()` returns once the app's first screen is there; an action waits out a loading indicator
-it started (about 6 s at most), and `.loading` says the screen was still loading after that.
-
-## Two ways to work on a screen
-
-### By elements: refs and selectors
-
-- A ref from the latest screen: `"e12"`. It keeps working after the screen changes as long as
-  the element is there.
-- A selector, which needs no screen read: `text=Send` (contains), `text="Send"` (exact),
-  `id=send_btn`, `role=button[name="Send"]`, optionally followed by ` >> nth=N`. It must match
-  exactly one element; when several match, the error lists them. It is waited for up to 3 seconds.
-
-### By sight: screenshot and points
-
-Some apps expose few or no elements (chat apps, mini programs, maps, games). A `Screen` of such
-an app comes with its picture without being asked; any action takes `{ screenshot: true }` to get
-the picture of the new screen in the same call.
-
-```js
-const screen = await phone.snapshot({ screenshot: true });
-const shot = screen.screenshot;                    // { width, height, scale }
-await shot.save("/absolute/path/screen.jpg");      // look at it with an image-viewing tool
-await phone.tap(shot.at(420, 260));                // a point of the picture
-```
-
-`shot.at(x, y)` turns a point of the picture into the phone's own point, which is what `tap`,
-`longPress` and `swipe({ x1, y1, x2, y2 })` take. The `@x,y` in an element line is already the
-phone's own point.
-
-### By ear: record and listen
-
-Apps on the background display never sound on the phone's speaker (their sound is taken off it).
-To hear what a video or a voice message says, record it:
-
-```js
-const clip = await phone.record(15);               // .mp4: the picture with the apps' sound, 1–60 s
-await clip.save("/absolute/path/clip.mp4");
-const sound = await phone.listen(30);              // .m4a: only the sound, 1–120 s
-await sound.save("/absolute/path/sound.m4a");
-```
-
-`clip.sound` is false when no app there could be heard. Other phone calls wait while it records.
+- **Refs & selectors**: A ref (`"e12"`) refreshes its live node directly (~2 ms) as long as it stays on
+  screen. A selector needs no prior snapshot (`text=Send`, `text="Send"`, `id=send_btn`,
+  `role=button[name="Send"]`, optional ` >> nth=N`), waits up to 3 s, and must match one element.
+- **Screenshots (`{ screenshot: true }`)**: Apps with no element tree return `.screenshot` automatically;
+  any action (`launch`, `tap`, `swipe`, `snapshot`) accepts `{ screenshot: true }` in the same call.
+  `shot` has `{ width, height, scale }`, `await shot.save("/abs/path.jpg")`, and `shot.at(x, y)`.
+  Because `scale` is fixed for the display, later turns can tap image pixels `(px, py)` directly via
+  `phone.tap({ x: Math.round(px * scale), y: Math.round(py * scale) }, { screenshot: true })` without
+  calling `snapshot({ screenshot: true })` first just to get `shot.at()`.
+- **Sound**: Background-display apps never play on the phone speaker. Use `record(s)` / `listen(s)` and
+  `await clip.save("/abs/path.mp4")`; `clip.sound` is false if silent. Other phone calls wait while recording.
 
 ## Handing an app to the owner
 
@@ -116,26 +61,15 @@ owner's (a login, a payment, a verification). The phone is in the owner's hand, 
 needed to reach them. `await phone.takeback()` brings the app back as they left it and returns its
 screen.
 
-## What the phone refuses or slows
+## Limits, refusals, and errors
 
-- Apps the owner has blocked (`blocked_app`); `apps()` marks them.
-- A locked phone, on Android 12 and earlier (`phone_locked`).
-- In apps with an account behind them, actions are held to a human tempo, and after many screens
-  in a row the phone refuses to go further in that app for a while (`paced`).
-- A `Screen` with `.warning` set shows a rate-limit or verification screen of the app.
-- A `Screen` with `.restarted` set means the background display was restarted and the apps on it
-  were closed.
-- A `Screen` with `.protected` set (and a `.notice` saying so) has a window in front that the app
-  protects from capture, as many sign-in and payment pages do. On the background display it is
-  black in screenshots and in a hand-off link's video, and taps and keys do not reach it; its
-  elements still read. Only the phone's own screen shows and operates it (`phone.handoff()`).
-
-- `owner_busy`: the owner is operating the background display through a hand-off link. Reading it
-  works; taps, typing and launching are refused until they have left it alone for 20 seconds.
-
-## Errors
-
-A failed call throws a `PhoneError`; an uncaught one ends the script and prints `code: message`.
-The message says what the situation is and what can be done; `help("errors")` lists the codes.
-A call that got no answer is sent again by the SDK with the same request id, and the phone answers
-a repeat with its first result, so a retried tap is not a second tap.
+- `blocked_app`: blocked by the owner (`apps()` marks it). `phone_locked`: locked on Android ≤12.
+- `paced`: account apps are held to a human tempo and capped per streak of new screens.
+- `.warning`: rate-limit or verification screen detected — stop acting and hand off.
+- `.restarted`: background display restarted after idle; apps were closed, launch again.
+- `.protected`: front window has `FLAG_SECURE` — black in screenshots/hand-off video and refuses
+  injected taps/keys (elements still read); only `phone.handoff()` on the phone's own screen works.
+- `owner_busy`: the owner is operating the display through a hand-off link; reading works, input is
+  refused until 20 s after their last touch.
+- Failed calls throw `PhoneError` (`code: message`); `help("errors")` lists all codes. Calls carry a
+  `request_id`, so SDK retries on timeout never double-tap.

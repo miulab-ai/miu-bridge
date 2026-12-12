@@ -19,9 +19,11 @@ import dev.miubridge.core.CommandHandler
 import dev.miubridge.core.CommandResult
 import dev.miubridge.core.CommandSpec
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -76,6 +78,13 @@ class PhoneController(private val context: Context) : CommandHandler {
     @Volatile private var protectedWindowVer = -1L
     @Volatile private var protectedCheckedAt = 0L
     @Volatile private var lastProtected: List<String> = emptyList()
+    @Volatile private var pendingProtected: PendingProtected? = null
+
+    private class PendingProtected(
+        val displayId: Int,
+        val windowVer: Long,
+        val job: Deferred<List<String>?>,
+    )
 
     private class Screen(val id: Int, val width: Int, val height: Int, val dpi: Int)
     private class BadRequest(message: String, val code: String = "bad_request") : Exception(message)
@@ -251,6 +260,7 @@ class PhoneController(private val context: Context) : CommandHandler {
         }
         if (!passive && name in PhoneSpecs.all) _state.update { it.copy(lastUsedAt = SystemClock.elapsedRealtime(), resting = false) }
         var result = if (name in PACED) paced(name, params) { run(name, params) } else run(name, params)
+        if (result is CommandResult.Ok && name in RETURNS_SCREEN && !passive) shielded(name, result)
         if (result is CommandResult.Ok && name in RETURNS_SCREEN) result = withPicture(result, params.optBoolean("screenshot"))
         if (restarted && result is CommandResult.Ok && !passive) {
             restarted = false
@@ -260,7 +270,6 @@ class PhoneController(private val context: Context) : CommandHandler {
                     "Apps that were open on it were closed by that, not by a crash. Launch what you need again.",
             )
         }
-        if (result is CommandResult.Ok && name in RETURNS_SCREEN && !passive) shielded(name, result)
         result
     } catch (e: BadRequest) {
         CommandResult.Error(e.message ?: "bad request", e.code)
@@ -270,13 +279,44 @@ class PhoneController(private val context: Context) : CommandHandler {
         else CommandResult.Error(m, "helper_failed")
     } catch (e: IOException) {
         CommandResult.Error("phone helper unavailable: ${state.value.message.ifBlank { e.javaClass.simpleName }}", "display_not_ready")
+    } finally {
+        pendingProtected?.job?.cancel()
+        pendingProtected = null
+    }
+
+    /**
+     * Starts an asynchronous `protected` query if the cached result is stale for the current display
+     * and window version, so `dumpsys window windows` (~150–250 ms) overlaps with `svc.snapshot()`.
+     */
+    private fun prefetchProtected(displayId: Int, svc: ScreenReaderService, force: Boolean = false) {
+        val h = helper ?: return
+        val ver = svc.windowVersion
+        val now = SystemClock.elapsedRealtime()
+        val stale = force ||
+            displayId != protectedDisplay ||
+            ver != protectedWindowVer ||
+            lastProtected.isNotEmpty() ||
+            now - protectedCheckedAt >= PROTECTED_TTL_MS
+        if (!stale) return
+        val existing = pendingProtected
+        if (existing != null && existing.displayId == displayId && existing.windowVer == ver) return
+        existing?.job?.cancel()
+        pendingProtected = PendingProtected(
+            displayId = displayId,
+            windowVer = ver,
+            job = scope.async(Dispatchers.IO) {
+                runCatching { h.call("protected", timeoutMs = 6_000) }.getOrNull()
+                    ?.json?.optJSONArray("windows")?.let { arr -> List(arr.length()) { arr.getString(it) } }
+            },
+        )
     }
 
     /**
      * Says so in a result when a window in front is protected from capture (FLAG_SECURE): on the
      * background display it is black in screenshots and in the hand-off video (see SecureWindows).
-     * Reuses the last check while the display, package, and window set have not changed so same-page
-     * actions do not fork `dumpsys window windows` on every call.
+     * Reuses the last check while the display, package, and window set have not changed, and consumes
+     * any in-flight check started alongside `snapshot()` so same-page and window-transition checks add
+     * little or no serial latency.
      */
     private suspend fun shielded(name: String, result: CommandResult.Ok) {
         val s = screen ?: return
@@ -284,6 +324,7 @@ class PhoneController(private val context: Context) : CommandHandler {
         val pkg = result.payload.optString("package").takeIf { it.isNotEmpty() && it != "null" }
         val ver = svc?.windowVersion ?: -1L
         val now = SystemClock.elapsedRealtime()
+        val pending = pendingProtected.also { pendingProtected = null }
         val mustCheck = svc == null ||
             name == "phone_launch" || name == "phone_open_url" ||
             s.id != protectedDisplay ||
@@ -292,7 +333,19 @@ class PhoneController(private val context: Context) : CommandHandler {
             lastProtected.isNotEmpty() ||
             lastSnapshot?.unreadable == true ||
             now - protectedCheckedAt >= PROTECTED_TTL_MS
-        val names = if (mustCheck) {
+        val names = if (!mustCheck) {
+            pending?.job?.cancel()
+            lastProtected
+        } else if (pending != null && pending.displayId == s.id && pending.windowVer == ver) {
+            val found = CallTiming.measure("protected_ms") { pending.job.await() } ?: return
+            protectedDisplay = s.id
+            protectedPkg = pkg
+            protectedWindowVer = ver
+            protectedCheckedAt = SystemClock.elapsedRealtime()
+            lastProtected = found
+            found
+        } else {
+            pending?.job?.cancel()
             val h = helper ?: return
             val windows = CallTiming.measure("protected_ms") {
                 runCatching { withContext(Dispatchers.IO) { h.call("protected", timeoutMs = 6_000) } }.getOrNull()
@@ -301,11 +354,9 @@ class PhoneController(private val context: Context) : CommandHandler {
             protectedDisplay = s.id
             protectedPkg = pkg
             protectedWindowVer = ver
-            protectedCheckedAt = now
+            protectedCheckedAt = SystemClock.elapsedRealtime()
             lastProtected = found
             found
-        } else {
-            lastProtected
         }
         if (names.isEmpty()) return
         val text = "Protected from capture (FLAG_SECURE): ${names.joinToString()}. On the background display it is black " +
@@ -324,6 +375,8 @@ class PhoneController(private val context: Context) : CommandHandler {
         protectedWindowVer = -1L
         protectedCheckedAt = 0L
         lastProtected = emptyList()
+        pendingProtected?.job?.cancel()
+        pendingProtected = null
     }
 
     /**
@@ -510,13 +563,14 @@ class PhoneController(private val context: Context) : CommandHandler {
 
     private suspend fun startOnScreen(pkg: String?, intent: List<String>, done: String): CommandResult {
         val before = lastSnapshot
+        val noisy = ScreenReaderService.current.value?.isNoisy() == true
         val reply = withHelper { h ->
             h.call("launch", JSONObject().put("package", pkg ?: "").put("intent", JSONArray(intent)), 20_000)
         }
         if (reply.json.optBoolean("onMainDisplay")) {
             return CommandResult.Error("the app opened on the owner's main screen instead of the background display (it reuses its existing task); ask the owner to close it there first", "on_main_display")
         }
-        return CommandResult.Ok(awaitFirstScreen(done, settled(before), target = pkg, previousPkg = before?.packageName))
+        return CommandResult.Ok(awaitFirstScreen(done, settled(before, noisy, forceProtected = true), target = pkg, previousPkg = before?.packageName))
     }
 
     /**
@@ -693,8 +747,9 @@ class PhoneController(private val context: Context) : CommandHandler {
     private suspend fun act(done: String, action: (HelperClient) -> Unit): CommandResult {
         requireScreen()
         val before = lastSnapshot
+        val noisy = ScreenReaderService.current.value?.isNoisy() == true
         CallTiming.measure("action_ms") { withHelper(action) }
-        val after = CallTiming.measure("settle_ms") { settled(before) }
+        val after = CallTiming.measure("settle_ms") { settled(before, noisy) }
         return CommandResult.Ok(CallTiming.measure("read_ms") { snapshot(done, after) })
     }
 
@@ -706,12 +761,13 @@ class PhoneController(private val context: Context) : CommandHandler {
      * progress indicator that was not there before is showing, which is waited out. Null when the
      * element tree cannot be read.
      */
-    private suspend fun settled(before: UiSnapshot?): UiSnapshot? {
-        settle()
+    private suspend fun settled(before: UiSnapshot?, noisy: Boolean = false, forceProtected: Boolean = false): UiSnapshot? {
+        settle(noisy)
         val s = screen ?: return null
         val svc = ScreenReaderService.current.value ?: return null
         val start = SystemClock.elapsedRealtime()
         while (true) {
+            prefetchProtected(s.id, svc, force = forceProtected)
             val snap = withContext(Dispatchers.IO) { svc.snapshot(s.id, s.width, s.height) }
             val waited = SystemClock.elapsedRealtime() - start
             val loading = snap.busy && before?.busy != true && waited < LOADING_WAIT_MS
@@ -736,7 +792,10 @@ class PhoneController(private val context: Context) : CommandHandler {
             lastSnapshot = null
             return json.put("snapshot", "(accessibility service not connected; use phone_screenshot)")
         }
-        val snap = taken ?: withContext(Dispatchers.IO) { svc.snapshot(s.id, s.width, s.height) }
+        val snap = taken ?: run {
+            prefetchProtected(s.id, svc)
+            withContext(Dispatchers.IO) { svc.snapshot(s.id, s.width, s.height) }
+        }
         if (taken != null && stillLoading) json.put("loading", true)
         lastSnapshot = snap
         return json.put("package", snap.packageName ?: JSONObject.NULL).put("snapshot", snap.text)
@@ -745,21 +804,25 @@ class PhoneController(private val context: Context) : CommandHandler {
     /**
      * Waits for the action to show up on the background display (first event within 800 ms), then for
      * 250 ms without events, and through window transitions that briefly leave it with no window;
-     * never longer than ~1.5 s (so playing video or continuous animations do not stall every action).
+     * never longer than ~1.5 s (or ~450 ms when [noisy] is true, i.e. the screen was already
+     * streaming continuous video/animation events before the action).
      */
-    private suspend fun settle() {
+    private suspend fun settle(noisy: Boolean = false) {
         val svc = ScreenReaderService.current.value ?: return delay(800)
         val display = screen?.id ?: return
         val hadWindows = svc.hasWindows(display)
         val start = SystemClock.uptimeMillis()
+        val cap = if (noisy) NOISY_SETTLE_MS else 1_500L
         delay(100)
         while (true) {
             val now = SystemClock.uptimeMillis()
             val last = svc.lastEventAt
             val changed = last >= start
-            if (now - start >= 1_500) return
+            val hasWin = !hadWindows || svc.hasWindows(display)
+            if (now - start >= 1_500L) return
+            if (now - start >= cap && hasWin) return
             val quiet = (changed && now - last >= 250) || (!changed && now - start >= 800)
-            if (quiet && (!hadWindows || svc.hasWindows(display))) return
+            if (quiet && hasWin) return
             delay(50)
         }
     }
@@ -1108,6 +1171,8 @@ class PhoneController(private val context: Context) : CommandHandler {
         private const val BACK_IN_FRONT_MS = 2_000L
         private const val WAKE_FRESH_MS = 3_000L
         private const val PROTECTED_TTL_MS = 15_000L
+        /** Settle cap when the screen was already streaming continuous events (e.g. playing video). */
+        private const val NOISY_SETTLE_MS = 450L
         /** How long a result waits for a progress indicator the action started. */
         private const val LOADING_WAIT_MS = 4_500L
         /** How long an action that changed nothing is given to show its effect. */
