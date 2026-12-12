@@ -21,8 +21,8 @@ class PacingTest {
         val same = (1..200).map { Pacing(Random(it)).apply { noteAction("a", Tempo.HUMAN, false, 0, 0) }.waitBefore(0) }
         val fresh = (1..200).map { Pacing(Random(it)).apply { noteAction("a", Tempo.HUMAN, true, 300, 0) }.waitBefore(0) }
         assertTrue(same.average() < fresh.average())
-        assertTrue(same.all { it in 350..4_500 })
-        assertTrue(fresh.all { it in 800..4_500 })
+        assertTrue(same.all { it in 200..1_800 })
+        assertTrue(fresh.all { it in 400..1_800 })
     }
 
     @Test fun slowWaitsLongerThanHuman() {
@@ -68,6 +68,8 @@ class PacingTest {
         // what the agent typed into a field is not the app complaining
         assertNull(Pacing.friction("display\n[e1] button \"Back\"\n  [e2] input \"captcha\" @529,94 (focused)"))
         assertNotNull(Pacing.friction("display\n[e2] input \"hi\"\n[e3] text \"Too many requests\""))
+        // a long post body mentioning a captcha phrase is content, not a rate-limit wall
+        assertNull(Pacing.friction("display\n[e5] text \"" + "分享一下今天遇到的情况，".repeat(15) + "偶尔会弹滑块验证或者请稍后再试，大家注意\" @540,900"))
     }
 
     @Test fun tellsANewScreenFromASmallChange() {

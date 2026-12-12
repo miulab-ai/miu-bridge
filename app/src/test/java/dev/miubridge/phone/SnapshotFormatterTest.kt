@@ -98,6 +98,19 @@ class SnapshotFormatterTest {
     }
 
     @Test
+    fun spinnerIsBusyButHorizontalSeekbarIsNot() {
+        val seekbar = box(0, 0, 1220, 2712).copy(
+            children = listOf(box(0, 2600, 1220, 2608).copy(className = "android.widget.ProgressBar")),
+        )
+        assertFalse(SnapshotFormatter.format("h", "com.video", listOf(UiWindow(null, seekbar)), 1220, 2712).busy)
+
+        val spinner = box(0, 0, 1220, 2712).copy(
+            children = listOf(box(560, 1300, 660, 1400).copy(className = "android.widget.ProgressBar")),
+        )
+        assertTrue(SnapshotFormatter.format("h", "com.app", listOf(UiWindow(null, spinner)), 1220, 2712).busy)
+    }
+
+    @Test
     fun emptyDisplaySaysSo() {
         val snap = SnapshotFormatter.format("h", null, emptyList(), 100, 100)
         assertTrue(snap.text.contains("phone_launch"))

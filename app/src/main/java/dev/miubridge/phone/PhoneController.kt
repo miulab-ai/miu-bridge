@@ -337,18 +337,23 @@ class PhoneController(private val context: Context) : CommandHandler {
     var onFriction: ((String, String) -> Unit)? = null
 
     private val pacing = Pacing()
+    private val slowUntil = HashMap<String, Long>()
     @Volatile private var restarted = false
     @Volatile private var currentPackage: String? = null
 
     /**
      * No app is named: the phone's own apps and apps without internet access have no account to
-     * protect; an app that showed a rate-limit or verification screen here stays slow; the rest
-     * get a human tempo.
+     * protect; an app that recently showed a rate-limit or verification screen stays slow for
+     * [SLOW_COOLDOWN_MS]; the rest get a human tempo.
      */
     private fun tempoFor(pkg: String?): Pacing.Tempo {
         if (pace == "fast") return Pacing.Tempo.FAST
         if (pkg == null) return Pacing.Tempo.HUMAN
-        if (pkg in prefs.getStringSet("slow_apps", emptySet()).orEmpty()) return Pacing.Tempo.SLOW
+        val until = slowUntil[pkg]
+        if (until != null) {
+            if (SystemClock.elapsedRealtime() < until) return Pacing.Tempo.SLOW
+            slowUntil.remove(pkg)
+        }
         val pm = context.packageManager
         val info = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return Pacing.Tempo.HUMAN
         val online = pm.checkPermission(android.Manifest.permission.INTERNET, pkg) == PackageManager.PERMISSION_GRANTED
@@ -387,11 +392,10 @@ class PhoneController(private val context: Context) : CommandHandler {
 
         val phrase = if (pkg != null && pace != "fast") Pacing.friction(after) else null
         if (phrase != null && pkg != null) {
-            val slow = prefs.getStringSet("slow_apps", emptySet()).orEmpty()
-            if (pkg !in slow) {
-                prefs.edit().putStringSet("slow_apps", slow + pkg).apply()
-                runCatching { onFriction?.invoke(pkg, phrase) }
-            }
+            val nowMs = SystemClock.elapsedRealtime()
+            val alreadySlow = (slowUntil[pkg] ?: 0L) > nowMs
+            slowUntil[pkg] = nowMs + SLOW_COOLDOWN_MS
+            if (!alreadySlow) runCatching { onFriction?.invoke(pkg, phrase) }
             result.payload.put(
                 "warning",
                 "This app is showing a rate-limit or verification screen (\"$phrase\"). Stop acting in it and do not retry: " +
@@ -450,24 +454,33 @@ class PhoneController(private val context: Context) : CommandHandler {
         if (reply.json.optBoolean("onMainDisplay")) {
             return CommandResult.Error("the app opened on the owner's main screen instead of the background display (it reuses its existing task); ask the owner to close it there first", "on_main_display")
         }
-        return CommandResult.Ok(awaitFirstScreen(done, settled(before)))
+        return CommandResult.Ok(awaitFirstScreen(done, settled(before), target = pkg, previousPkg = before?.packageName))
     }
 
     /**
-     * After a launch the window can be up before the app has drawn anything, so the first snapshot
-     * would be empty and an agent would act on nothing. Waits until the screen has elements, or it is
-     * clear that this app shows none (its tree is hidden), for at most [timeoutMs].
+     * After a launch the window can be up before the app has drawn anything, or the previous app's
+     * window can still be on the display for a moment, so the first snapshot would be empty or stale.
+     * Waits until the screen has moved off [previousPkg] (or reached [target]) and has elements, or it
+     * is clear that this app shows none (its tree is hidden), for at most [timeoutMs].
      */
-    private suspend fun awaitFirstScreen(done: String, first: UiSnapshot?, timeoutMs: Long = 5_000): JSONObject {
+    private suspend fun awaitFirstScreen(
+        done: String,
+        first: UiSnapshot?,
+        target: String? = null,
+        previousPkg: String? = null,
+        timeoutMs: Long = 5_000,
+    ): JSONObject {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         var result = snapshot(done, first)
         var treelessSince = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
             val snap = lastSnapshot ?: break // no accessibility service: nothing to wait on
-            if (snap.refs.size >= 2) break
+            val stillOldApp = !target.isNullOrBlank() && snap.packageName != target &&
+                (previousPkg == null || snap.packageName == previousPkg)
+            if (!stillOldApp && snap.refs.size >= 2) break
             val now = SystemClock.elapsedRealtime()
             // A window that stays without elements for a while is a tree-less app, not a slow one.
-            if (snap.packageName != null) {
+            if (!stillOldApp && snap.packageName != null) {
                 if (treelessSince == 0L) treelessSince = now else if (now - treelessSince > 1_500) break
             } else treelessSince = 0L
             delay(250)
@@ -666,9 +679,9 @@ class PhoneController(private val context: Context) : CommandHandler {
     }
 
     /**
-     * Waits for the action to show up on the background display (first event within 1 s), then for
-     * 300 ms without events, and through window transitions that briefly leave it with no window;
-     * never longer than ~3 s.
+     * Waits for the action to show up on the background display (first event within 800 ms), then for
+     * 250 ms without events, and through window transitions that briefly leave it with no window;
+     * never longer than ~1.5 s (so playing video or continuous animations do not stall every action).
      */
     private suspend fun settle() {
         val svc = ScreenReaderService.current.value ?: return delay(800)
@@ -680,8 +693,8 @@ class PhoneController(private val context: Context) : CommandHandler {
             val now = SystemClock.uptimeMillis()
             val last = svc.lastEventAt
             val changed = last >= start
-            if (now - start >= 3_000) return
-            val quiet = (changed && now - last >= 300) || (!changed && now - start >= 1_000)
+            if (now - start >= 1_500) return
+            val quiet = (changed && now - last >= 250) || (!changed && now - start >= 800)
             if (quiet && (!hadWindows || svc.hasWindows(display))) return
             delay(50)
         }
@@ -1024,9 +1037,10 @@ class PhoneController(private val context: Context) : CommandHandler {
         private const val LEAVE_AFTER_MS = 60_000L
         private const val BACK_IN_FRONT_MS = 2_000L
         /** How long a result waits for a progress indicator the action started. */
-        private const val LOADING_WAIT_MS = 6_000L
+        private const val LOADING_WAIT_MS = 4_500L
         /** How long an action that changed nothing is given to show its effect. */
         private const val UNCHANGED_WAIT_MS = 1_500L
+        private const val SLOW_COOLDOWN_MS = 30 * 60_000L
         private const val TAG = "PhoneController"
         private const val ADB_PORT = 5555
     }

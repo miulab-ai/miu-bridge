@@ -50,7 +50,21 @@ data class UiRef(
 class Selector private constructor(val source: String, private val test: (UiRef) -> Boolean, val nth: Int?) {
     /** The refs of [snapshot] this names, in screen order, after [nth] is applied. */
     fun matches(snapshot: UiSnapshot): List<Map.Entry<String, UiRef>> {
-        val all = snapshot.refs.entries.filter { test(it.value) }
+        val raw = snapshot.refs.entries.filter { test(it.value) }
+        // Android often wraps a labelled button inside a clickable container with the same label.
+        // Drop any outer container whose matched descendant is already in the result set.
+        val all = if (raw.size <= 1 || snapshot.parents.isEmpty()) raw else {
+            val matchedKeys = raw.mapTo(HashSet(raw.size)) { it.key }
+            val outer = HashSet<String>()
+            for (k in matchedKeys) {
+                var p = snapshot.parents[k]
+                while (p != null) {
+                    if (p in matchedKeys) outer += p
+                    p = snapshot.parents[p]
+                }
+            }
+            raw.filter { it.key !in outer }
+        }
         val n = nth ?: return all
         return listOfNotNull(all.getOrNull(if (n < 0) all.size + n else n))
     }
@@ -106,6 +120,8 @@ data class UiSnapshot(
     val unreadable: Boolean = false,
     /** A progress indicator is showing: the screen is still loading and is about to change. */
     val busy: Boolean = false,
+    /** Child ref -> nearest emitted ancestor ref, for collapsing nested duplicate matches. */
+    val parents: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -127,14 +143,19 @@ object SnapshotFormatter {
     ): UiSnapshot {
         val lines = mutableListOf(header)
         val refs = LinkedHashMap<String, UiRef>()
+        val parents = HashMap<String, String>()
         var omitted = 0
         var busy = false
         var budget = TEXT_BUDGET
 
-        fun visit(node: UiNode, depth: Int, covered: Boolean) {
+        fun visit(node: UiNode, depth: Int, covered: Boolean, parentRef: String?) {
             if (!node.visible) return
-            val hasArea = node.right > node.left && node.bottom > node.top
-            if (hasArea && node.className.endsWith("ProgressBar")) busy = true
+            val w = node.right - node.left
+            val h = node.bottom - node.top
+            val hasArea = w > 0 && h > 0
+            // Horizontal seekbars (e.g. video playback progress) are wide and thin; only spinner-like
+            // progress indicators signal a page that is still loading.
+            if (hasArea && node.className.endsWith("ProgressBar") && w <= h * 3) busy = true
             val actionable = node.clickable || node.longClickable || node.checkable
             val reading = !actionable && !node.editable && !covered
             val own = label(node, if (reading) minOf(MAX_TEXT, maxOf(MAX_LABEL, budget)) else MAX_LABEL)
@@ -142,6 +163,7 @@ object SnapshotFormatter {
             val show = hasArea && (interactive || (own != null && !covered))
             var childDepth = depth
             var childCovered = covered
+            var nextParent = parentRef
             if (show) {
                 if (lines.size - 1 >= maxLines) {
                     omitted++
@@ -154,24 +176,26 @@ object SnapshotFormatter {
                     if (reading && own != null && own.length > MAX_LABEL) budget -= own.length
                     val id = node.viewId?.substringAfter(":id/")?.takeIf { it.isNotBlank() }
                     refs[ref] = UiRef(x, y, node.handle, role(node), name, id, node.enabled)
+                    if (parentRef != null) parents[ref] = parentRef
+                    nextParent = ref
                     lines += line(node, ref, depth, name, x, y)
                     childCovered = covered || borrowed != null
                 }
                 childDepth = depth + 1
             }
-            for (child in node.children) visit(child, childDepth, childCovered)
+            for (child in node.children) visit(child, childDepth, childCovered, nextParent)
         }
 
         windows.forEachIndexed { i, w ->
             if (windows.size > 1) lines += "-- window ${i + 1}" + (w.title?.let { " \"${clean(it)}\"" } ?: "")
-            visit(w.root, 0, false)
+            visit(w.root, 0, false, null)
         }
         if (windows.isEmpty()) {
             lines += if (unreadable) "(this screen exposes no element tree; a screenshot comes with this result, tap by x,y)"
             else "(nothing is open on the background display; use phone_launch)"
         }
         if (omitted > 0) lines += "… $omitted more elements omitted; scroll, or use phone_screenshot"
-        return UiSnapshot(lines.joinToString("\n"), packageName, refs, unreadable && windows.isEmpty(), busy)
+        return UiSnapshot(lines.joinToString("\n"), packageName, refs, unreadable && windows.isEmpty(), busy, parents)
     }
 
     private fun line(n: UiNode, ref: String, depth: Int, label: String?, x: Int, y: Int): String = buildString {

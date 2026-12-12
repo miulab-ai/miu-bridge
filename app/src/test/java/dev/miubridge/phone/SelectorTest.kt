@@ -55,5 +55,21 @@ class SelectorTest {
         assertTrue(a.x != b.x || a.y != b.y)
     }
 
+    @Test fun collapsesNestedDuplicateWrapper() {
+        val nested = SnapshotFormatter.format(
+            "display", "com.app",
+            listOf(UiWindow(null, UiNode(className = "android.widget.FrameLayout", right = 200, bottom = 200, children = listOf(
+                UiNode(
+                    className = "android.widget.FrameLayout", text = "复制链接", left = 10, top = 10, right = 110, bottom = 60, clickable = true,
+                    children = listOf(
+                        UiNode(className = "android.widget.Button", text = "复制链接", left = 12, top = 12, right = 108, bottom = 58, clickable = true),
+                    ),
+                ),
+            )))),
+            200, 200,
+        )
+        assertEquals(listOf("e2"), Selector.parse("text=复制链接").matches(nested).map { it.key })
+    }
+
     @Test(expected = IllegalArgumentException::class) fun rejectsUnknownForms() { Selector.parse("css=.btn") }
 }

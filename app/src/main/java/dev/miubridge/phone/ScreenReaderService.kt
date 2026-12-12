@@ -90,8 +90,11 @@ class ScreenReaderService : AccessibilityService() {
         var budget = MAX_NODES
         fun copy(info: AccessibilityNodeInfo, depth: Int): UiNode {
             budget--
+            val visible = info.isVisibleToUser
             val r = Rect().also(info::getBoundsInScreen)
-            val children = if (depth >= MAX_DEPTH) emptyList() else (0 until info.childCount).mapNotNull { i ->
+            // SnapshotFormatter skips invisible subtrees; do not burn Binder IPCs walking off-screen
+            // ViewPager pages or hidden drawers (e.g. Douyin video feed has 1500+ invisible nodes).
+            val children = if (!visible || depth >= MAX_DEPTH) emptyList() else (0 until info.childCount).mapNotNull { i ->
                 if (budget <= 0) null else info.getChild(i)?.let { copy(it, depth + 1) }
             }
             return UiNode(
@@ -110,7 +113,7 @@ class ScreenReaderService : AccessibilityService() {
                 selected = info.isSelected,
                 focused = info.isFocused,
                 enabled = info.isEnabled,
-                visible = info.isVisibleToUser,
+                visible = visible,
                 password = info.isPassword,
                 children = children,
                 handle = info,

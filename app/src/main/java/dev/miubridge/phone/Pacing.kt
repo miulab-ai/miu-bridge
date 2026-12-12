@@ -85,16 +85,16 @@ class Pacing(private val random: Random = Random.Default) {
         const val STREAK_RESET_MS = 3 * 60_000L
 
         private val HUMAN = Limits(
-            sameScreen = 350L..1_000L, newScreen = 800L..1_900L,
-            readPerChar = 5.0, maxRead = 2_500L,
-            extraChance = 0.06, extra = 500L..1_600L,
-            maxWait = 4_500L, screenCap = 60,
+            sameScreen = 200L..500L, newScreen = 400L..900L,
+            readPerChar = 1.5, maxRead = 800L,
+            extraChance = 0.05, extra = 300L..800L,
+            maxWait = 1_800L, screenCap = 60,
         )
         private val SLOW = Limits(
-            sameScreen = 1_000L..2_400L, newScreen = 2_200L..4_600L,
-            readPerChar = 12.0, maxRead = 6_000L,
-            extraChance = 0.12, extra = 1_500L..4_000L,
-            maxWait = 12_000L, screenCap = 25,
+            sameScreen = 800L..1_800L, newScreen = 1_600L..3_200L,
+            readPerChar = 6.0, maxRead = 3_000L,
+            extraChance = 0.10, extra = 1_000L..2_500L,
+            maxWait = 7_000L, screenCap = 25,
         )
 
         /**
@@ -111,12 +111,16 @@ class Pacing(private val random: Random = Random.Default) {
 
         /**
          * The phrase on screen that signals rate limiting or a human check, or null. Text inside
-         * input fields is not the app speaking (the agent may have typed it), so those lines are skipped.
+         * input fields (the agent may have typed it) and long reading paragraphs (a post or article
+         * mentioning "滑块验证" or "请稍后再试") are skipped.
          */
         fun friction(screenText: String): String? =
-            screenText.lineSequence().filterNot { INPUT_LINE.containsMatchIn(it) }.firstNotNullOfOrNull { FRICTION.find(it)?.value }
+            screenText.lineSequence()
+                .filterNot { INPUT_LINE.containsMatchIn(it) || it.length > MAX_FRICTION_LINE }
+                .firstNotNullOfOrNull { FRICTION.find(it)?.value }
 
         private val INPUT_LINE = Regex("^\\s*\\[e\\d+] input\\b")
+        private const val MAX_FRICTION_LINE = 140
 
         /**
          * Whether [after] is a different screen from [before] rather than the same one changed a
