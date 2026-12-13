@@ -1,6 +1,6 @@
 # miu-bridge
 
-Operate the apps on the owner's Android phone from a Node.js (ESM) script. Apps run on a background
+Operate the apps on the owner's Android phone from a Node.js async script. Apps run on a background
 display the owner does not see, with their logged-in accounts. Call `help()` or `help("phone.tap")`
 inside a script for full signatures and error codes.
 
@@ -17,10 +17,13 @@ console.log(body, "\n---", s.lines.filter((l) => /Published|编辑于|天前|评
 EOF
 ```
 
-`-e '<code>'`, `file.mjs`, and `--timeout 600` (default 300 s) also work. Each invocation is a fresh
-Node process (the phone stays as it is; JS variables do not) and costs one full turn, so chain a
-multi-step flow (open, wait, swipe loop, filter `s.lines`, `key("back")`) in one script. Nothing is
-printed unless logged; every `console.log(screen)` dumps the full tree. `phone` is the only entrance.
+`-e '<code>'`, `file.mjs`, and `--timeout 600` (default 300 s) also work. Scripts run inside an
+async function body on this machine (top-level `await` works; load Node modules with
+`const fs = await import("node:fs/promises")`, not static `import ... from ...`). Each invocation
+is a fresh Node process (the phone stays as it is; JS variables do not) and costs one full turn, so
+chain a multi-step flow (open, wait, swipe loop, filter `s.lines`, `key("back")`) in one script.
+Nothing is printed unless logged; every `console.log(screen)` dumps the full tree. `phone` is the
+only entrance.
 
 ## The phone
 
