@@ -38,6 +38,9 @@ internal class ScreenKeeper(context: Context) {
         if (lock.isHeld) lock.release()
     }
 
+    /** True when the phone's lock screen (keyguard) is currently showing. */
+    fun isLocked(): Boolean = keyguard.isKeyguardLocked
+
     /** True when the lock screen blocks the background display on this Android version. */
     fun blocksBackground(): Boolean = Build.VERSION.SDK_INT < 33 && keyguard.isKeyguardLocked
 

@@ -64,6 +64,8 @@ screen.
 ## Limits, refusals, and errors
 
 - `blocked_app`: blocked by the owner (`apps()` marks it). `phone_locked`: locked on Android ≤12.
+  On Android 13+, regular apps still run when `status().locked` is true, but OS permission/security
+  dialogs (e.g. MIUI "unlock to grant") require the phone's main screen to be unlocked first.
 - `paced`: account apps are held to a human tempo and capped per streak of new screens.
 - `.warning`: rate-limit or verification screen detected — stop acting and hand off.
 - `.restarted`: background display restarted after idle; apps were closed, launch again.

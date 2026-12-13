@@ -404,7 +404,8 @@ class PhoneController(private val context: Context) : CommandHandler {
             .put("version", context.packageManager.getPackageInfo(context.packageName, 0).versionName)
             // Which phone this is: an agent may know more than one.
             .put("device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
-            .put("locked", screenKeeper.blocksBackground())
+            .put("locked", screenKeeper.isLocked())
+            .put("blocks_background", screenKeeper.blocksBackground())
             // Put away after a while without use still counts as ready: the next call brings it back.
             .put("ready", (s != null && helper != null) || state.value.resting)
             .put("resting", state.value.resting)
