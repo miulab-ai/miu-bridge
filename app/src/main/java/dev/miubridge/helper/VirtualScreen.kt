@@ -22,7 +22,13 @@ import java.util.concurrent.TimeUnit
  * can take screenshots. Display calls run on the main looper; frames arrive on their own thread.
  */
 internal class VirtualScreen(private val main: Handler) {
-    class Shot(val jpeg: ByteArray, val width: Int, val height: Int)
+    class Shot(
+        val jpeg: ByteArray,
+        val width: Int,
+        val height: Int,
+        val black: Boolean = false,
+        val fingerprint: String = "",
+    )
 
     private val frames = Handler(HandlerThread("pb-frames").apply { start() }.looper)
     private var reader: ImageReader? = null
@@ -269,9 +275,10 @@ internal class VirtualScreen(private val main: Handler) {
                 Bitmap.createScaledBitmap(full, maxWidth, (h.toLong() * maxWidth / w).toInt().coerceAtLeast(1), true)
                     .also { full.recycle() }
             } else full
+            val stats = FrameCheck.inspect(scaled.width, scaled.height) { x, y -> scaled.getPixel(x, y) }
             val out = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 95), out)
-            val shot = Shot(out.toByteArray(), scaled.width, scaled.height)
+            val shot = Shot(out.toByteArray(), scaled.width, scaled.height, stats.black, stats.fingerprint)
             scaled.recycle()
             return shot
         }

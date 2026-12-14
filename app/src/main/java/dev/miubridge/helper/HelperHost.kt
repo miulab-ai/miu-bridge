@@ -113,7 +113,10 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
             val maxWidth = r.optInt("maxWidth", 720)
             val quality = r.optInt("quality", 70)
             val shot = if (isMainDisplay(r)) screenshotMain(maxWidth, quality) else screen.screenshot(maxWidth, quality)
-            ok().put("bin", true).put("width", shot.width).put("height", shot.height) to shot.jpeg
+            val json = ok().put("bin", true).put("width", shot.width).put("height", shot.height)
+                .put("frame_hash", shot.fingerprint)
+            if (shot.black) json.put("black", true)
+            json to shot.jpeg
         }
         "tap" -> { input.tap(targetDisplay(r), r.getInt("x"), r.getInt("y")); ok() to null }
         "long_press" -> { input.longPress(targetDisplay(r), r.getInt("x"), r.getInt("y"), r.optLong("ms", 800)); ok() to null }

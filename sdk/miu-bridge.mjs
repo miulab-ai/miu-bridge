@@ -34,6 +34,9 @@ export class Screen {
     this.loading = Boolean(data.loading); // still loading after the wait: wait() for the content you expect
     this.restarted = Boolean(data.restarted); // the display was restarted: apps on it were closed, launch again
     this.protected = data.protected ?? []; // windows in front protected from capture (FLAG_SECURE): black here, input does not reach them
+    this.changed = data.changed ?? null; // true/false on actions when before/after could be compared; null otherwise
+    this.verified = data.verified ?? null; // true/false on type() when field text was read back (false on blind paste/keyboard or mismatch)
+    this.black = Boolean(data.black); // true when the captured screenshot is completely black
     // The picture of this screen, when you asked for one ({screenshot: true}) or the app exposes no element tree.
     this.screenshot = images.length ? new Screenshot(data, images[0]) : null;
   }
@@ -51,7 +54,7 @@ export class Screen {
 
 /** A JPEG of the background display. Image pixels times `scale` are display pixels for tap({x, y}). */
 export class Screenshot {
-  constructor(data, jpeg) { this.jpeg = jpeg; this.scale = data.scale ?? 1; this.width = data.image_width; this.height = data.image_height; }
+  constructor(data, jpeg) { this.jpeg = jpeg; this.scale = data.scale ?? 1; this.width = data.image_width; this.height = data.image_height; this.black = Boolean(data.black); this.notice = data.notice ?? null; }
   async save(path) { const { writeFile } = await import("node:fs/promises"); await writeFile(path, this.jpeg); return path; }
   /** A point of this picture, in its pixels, as the phone's own point: `phone.tap(shot.at(420, 260))`. */
   at(x, y) { return { x: Math.round(x * this.scale), y: Math.round(y * this.scale) }; }

@@ -54,6 +54,10 @@ class Screen:
         self.notice = data.get("notice")           # e.g. the background display was restarted
         self.loading = bool(data.get("loading"))     # still loading after the wait: wait() for the content you expect
         self.restarted = bool(data.get("restarted"))  # the display was restarted: apps on it were closed, launch again
+        self.protected = data.get("protected") or []  # windows protected from capture (FLAG_SECURE)
+        self.changed = data.get("changed")            # True/False on actions when before/after could be compared; None otherwise
+        self.verified = data.get("verified")          # True/False on type() read-back verification; None otherwise
+        self.black = bool(data.get("black"))          # True when the captured screenshot is completely black
         # The picture of this screen, when you asked for one (screenshot=True) or the app exposes no element tree.
         self.screenshot = Screenshot(data, images[0]) if images else None
 
@@ -102,6 +106,8 @@ class Screenshot:
         self.scale = data.get("scale", 1)
         self.width = data.get("image_width")
         self.height = data.get("image_height")
+        self.black = bool(data.get("black"))
+        self.notice = data.get("notice")
 
     def save(self, path):
         with open(path, "wb") as f:

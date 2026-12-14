@@ -18,8 +18,8 @@ android {
         applicationId = "dev.miubridge"
         minSdk = 30
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.2.24"
+        versionCode = 27
+        versionName = "0.2.25"
         buildConfigField("String", "RELAY_URL", "\"${providers.gradleProperty("relayUrl").getOrElse("https://phone.jinshang.ai,https://hk.jinshang.ai")}\"")
         // The GitHub repository whose releases the app checks for a newer version; empty turns the check off.
         buildConfigField("String", "RELEASES_REPO", "\"${providers.gradleProperty("releasesRepo").getOrElse("miulab-ai/miu-bridge")}\"")

@@ -71,6 +71,7 @@ class PhoneController(private val context: Context) : CommandHandler {
     @Volatile private var helper: HelperClient? = null
     @Volatile private var screen: Screen? = null
     private val lastSnapshots = ConcurrentHashMap<Int, UiSnapshot>()
+    private val lastFrameHashes = ConcurrentHashMap<Int, String>()
     @Volatile private var lastWakeAt = 0L
     @Volatile private var lastWakeLocked: Boolean? = null
     @Volatile private var lastWakeInteractive: Boolean? = null
@@ -84,6 +85,7 @@ class PhoneController(private val context: Context) : CommandHandler {
     private fun lastSnapshotOf(displayId: Int): UiSnapshot? = lastSnapshots[displayId]
 
     private fun setLastSnapshot(displayId: Int, snap: UiSnapshot?) {
+        lastFrameHashes.remove(displayId)
         if (snap == null) lastSnapshots.remove(displayId) else lastSnapshots[displayId] = snap
     }
 
@@ -141,6 +143,7 @@ class PhoneController(private val context: Context) : CommandHandler {
         helper = null
         screen = null
         lastSnapshots.clear()
+        lastFrameHashes.clear()
         currentPackages.clear()
         resetCaches()
         ScreenReaderService.targetDisplay = -1
@@ -256,6 +259,7 @@ class PhoneController(private val context: Context) : CommandHandler {
                     // The helper makes the display anew when the phone locks or unlocks; the open apps move with it.
                     if (s != null && id > 0 && id != s.id) {
                         lastSnapshots.remove(s.id)
+                        lastFrameHashes.remove(s.id)
                         currentPackages.remove(s.id)
                         screen = Screen(id, s.width, s.height, s.dpi)
                         ScreenReaderService.targetDisplay = id
@@ -292,9 +296,10 @@ class PhoneController(private val context: Context) : CommandHandler {
             name in DISPLAY_COMMANDS -> requireScreen()
             else -> screen
         }
+        val prevFrameHash = target?.let { lastFrameHashes[it.id] }
         var result = if (name in PACED) paced(name, params, target ?: requireScreen()) { run(name, params, target) } else run(name, params, target)
         if (result is CommandResult.Ok && name in RETURNS_SCREEN && !passive && target != null) shielded(name, result, target)
-        if (result is CommandResult.Ok && name in RETURNS_SCREEN && target != null) result = withPicture(result, params.optBoolean("screenshot"), target)
+        if (result is CommandResult.Ok && name in RETURNS_SCREEN && target != null) result = withPicture(name, result, params.optBoolean("screenshot"), target, prevFrameHash)
         if (!isMain && restarted && result is CommandResult.Ok && !passive) {
             restarted = false
             result.payload.put("restarted", true).put(
@@ -425,8 +430,33 @@ class PhoneController(private val context: Context) : CommandHandler {
         protectedWindowVer = -1L
         protectedCheckedAt = 0L
         lastProtected = emptyList()
+        lastFrameHashes.clear()
         pendingProtected?.job?.cancel()
         pendingProtected = null
+    }
+
+    private class CapturedShot(
+        val imageWidth: Int,
+        val imageHeight: Int,
+        val scale: Double,
+        val black: Boolean,
+        val frameHash: String,
+        val jpeg: ByteArray?,
+    )
+
+    private suspend fun captureShot(s: Screen): CapturedShot {
+        val reply = withHelper {
+            it.call("screenshot", JSONObject().put("maxWidth", 720).put("quality", 70).put("display", s.id))
+        }
+        val w = reply.json.getInt("width")
+        return CapturedShot(
+            imageWidth = w,
+            imageHeight = reply.json.getInt("height"),
+            scale = s.width.toDouble() / w,
+            black = reply.json.optBoolean("black", false),
+            frameHash = reply.json.optString("frame_hash", ""),
+            jpeg = reply.bytes,
+        )
     }
 
     /**
@@ -434,11 +464,33 @@ class PhoneController(private val context: Context) : CommandHandler {
      * for one, and always when the app in front exposes no tree, since the picture is then the only
      * way to see it. Saves the second round trip a separate phone_screenshot would cost.
      */
-    private suspend fun withPicture(result: CommandResult.Ok, asked: Boolean, s: Screen): CommandResult.Ok {
-        if (!asked && lastSnapshotOf(s.id)?.unreadable != true) return result
-        val shot = runCatching { screenshot(s) }.getOrNull() as? CommandResult.Ok ?: return result
-        for (key in listOf("image_width", "image_height", "scale")) result.payload.put(key, shot.payload.get(key))
-        return CommandResult.Ok(result.payload, shot.images)
+    private suspend fun withPicture(
+        name: String,
+        result: CommandResult.Ok,
+        asked: Boolean,
+        s: Screen,
+        prevFrameHash: String?,
+    ): CommandResult.Ok {
+        val snap = lastSnapshotOf(s.id)
+        val noTree = snap != null && (snap.unreadable || (snap.refs.isEmpty() && snap.packageName != null))
+        if (!asked && !noTree) return result
+        val shot = runCatching { captureShot(s) }.getOrNull() ?: return result
+        if (shot.frameHash.isNotEmpty()) lastFrameHashes[s.id] = shot.frameHash
+        result.payload
+            .put("image_width", shot.imageWidth)
+            .put("image_height", shot.imageHeight)
+            .put("scale", shot.scale)
+        if (shot.black) {
+            result.payload.put("black", true)
+            if (!result.payload.has("protected")) appendNotice(result.payload, BLACK_FRAME_NOTICE)
+        }
+        if (name in VERIFIED_ACTIONS && !result.payload.has("changed") && prevFrameHash != null && shot.frameHash.isNotEmpty()) {
+            val changed = prevFrameHash != shot.frameHash
+            result.payload.put("changed", changed)
+            val pkg = result.payload.optString("package").takeIf { it.isNotEmpty() && it != "null" }
+            evaluateActionNotice(changed, s.id, screenKeeper.isLocked(), pkg)?.let { appendNotice(result.payload, it) }
+        }
+        return CommandResult.Ok(result.payload, listOfNotNull(shot.jpeg))
     }
 
     /** What state the phone is in, read without touching the display. */
@@ -682,16 +734,18 @@ class PhoneController(private val context: Context) : CommandHandler {
     }
 
     private suspend fun screenshot(s: Screen): CommandResult {
-        val reply = withHelper {
-            it.call("screenshot", JSONObject().put("maxWidth", 720).put("quality", 70).put("display", s.id))
-        }
-        val w = reply.json.getInt("width")
+        val shot = captureShot(s)
+        if (shot.frameHash.isNotEmpty()) lastFrameHashes[s.id] = shot.frameHash
         val payload = JSONObject()
             .put("display", s.id)
             .put("width", s.width).put("height", s.height)
-            .put("image_width", w).put("image_height", reply.json.getInt("height"))
-            .put("scale", s.width.toDouble() / w)
-        return CommandResult.Ok(payload, listOfNotNull(reply.bytes))
+            .put("image_width", shot.imageWidth).put("image_height", shot.imageHeight)
+            .put("scale", shot.scale)
+        if (shot.black) {
+            payload.put("black", true)
+            appendNotice(payload, BLACK_FRAME_NOTICE)
+        }
+        return CommandResult.Ok(payload, listOfNotNull(shot.jpeg))
     }
 
     private suspend fun swipe(s: Screen, p: JSONObject): CommandResult {
@@ -739,6 +793,7 @@ class PhoneController(private val context: Context) : CommandHandler {
     private suspend fun type(s: Screen, text: String, ref: String?): CommandResult {
         // On the background display, typing goes through accessibility, not the helper: ask whether the owner holds it.
         if (s.id > 0) withHelper { it.call("agent_input") }
+        val before = lastSnapshotOf(s.id)
         val svc = ScreenReaderService.current.value
         val node = if (ref != null) {
             if (svc == null) throw BadRequest("the accessibility service is not connected yet; try again shortly", "reader_unavailable")
@@ -751,9 +806,11 @@ class PhoneController(private val context: Context) : CommandHandler {
             // Locked, Android gives no app the clipboard, but the display then takes the keyboard (see
             // VirtualScreen.flagCandidates), so the text is written as a keyboard would write it.
             if (!deviceLocked()) {
-                return act(s, "pasted ${text.length} characters into the focused field; check with phone_screenshot") {
+                val res = act(s, "pasted ${text.length} characters into the focused field; check with phone_screenshot") {
                     it.call("paste", JSONObject().put("text", text).put("display", s.id))
                 }
+                if (res is CommandResult.Ok) res.payload.put("verified", false)
+                return res
             }
             // A screen that shows no element tree (a map, a canvas, a web view) names no app; then the app
             // the keyboard is attached to is taken, unless it is the system's (the lock screen's PIN field
@@ -762,7 +819,15 @@ class PhoneController(private val context: Context) : CommandHandler {
                 ?: svc?.editorPackage()?.takeIf { it !in SYSTEM_EDITORS && it != context.packageName && appPolicy.allows(it) }
             if (pkg != null && svc != null && withContext(Dispatchers.IO) { svc.typeAsKeyboard(pkg, text) }) {
                 settle(s)
-                return CommandResult.Ok(snapshot(s, "typed ${text.length} characters into the focused field; check with phone_screenshot"))
+                val payload = snapshot(s, "typed ${text.length} characters into the focused field; check with phone_screenshot")
+                payload.put("verified", false)
+                val after = lastSnapshotOf(s.id)
+                val treeChanged = compareTrees(before, after)
+                if (treeChanged != null) {
+                    payload.put("changed", treeChanged)
+                    evaluateActionNotice(treeChanged, s.id, screenKeeper.isLocked(), after?.packageName)?.let { appendNotice(payload, it) }
+                }
+                return CommandResult.Ok(payload)
             }
             // Say what was found, not a guess at the cause: a field may well have focus.
             val editor = svc?.editorPackage()
@@ -773,10 +838,28 @@ class PhoneController(private val context: Context) : CommandHandler {
             }
             throw BadRequest("could not type: $why. Check with phone_screenshot; if no field has focus, tap it and send the text again", "not_actionable")
         }
-        val ok = withContext(Dispatchers.IO) { ScreenReaderService.setText(node, text) }
-        if (!ok) throw BadRequest("could not set text (the element is not an editable field, or the app refused)")
+        val outcome = withContext(Dispatchers.IO) { ScreenReaderService.setText(node, text) }
+        if (!outcome.ok) throw BadRequest("could not set text (the element is not an editable field, or the app refused)")
         settle(s)
-        return CommandResult.Ok(snapshot(s, "typed ${text.length} characters"))
+        val afterText = if (!outcome.isPassword && outcome.target != null) {
+            withContext(Dispatchers.IO) { ScreenReaderService.readFieldText(outcome.target) }
+        } else null
+        val payload = snapshot(s, "typed ${text.length} characters")
+        val after = lastSnapshotOf(s.id)
+        val effect = evaluateTypeEffect(
+            requested = text,
+            beforeText = outcome.beforeText,
+            afterText = afterText,
+            isPassword = outcome.isPassword,
+            beforeTree = before?.text,
+            beforeUnreadable = !hasTree(before),
+            afterTree = after?.text,
+            afterUnreadable = !hasTree(after),
+        )
+        effect.verified?.let { payload.put("verified", it) }
+        effect.changed?.let { payload.put("changed", it) }
+        effect.notice?.let { appendNotice(payload, it) }
+        return CommandResult.Ok(payload)
     }
 
     private suspend fun key(s: Screen, key: String): CommandResult = when (key.lowercase()) {
@@ -829,7 +912,13 @@ class PhoneController(private val context: Context) : CommandHandler {
         val noisy = ScreenReaderService.current.value?.isNoisy(s.id) == true
         CallTiming.measure("action_ms") { withHelper(action) }
         val after = CallTiming.measure("settle_ms") { settled(s, before, noisy) }
-        return CommandResult.Ok(CallTiming.measure("read_ms") { snapshot(s, done, after) })
+        val payload = CallTiming.measure("read_ms") { snapshot(s, done, after) }
+        val treeChanged = compareTrees(before, after)
+        if (treeChanged != null) {
+            payload.put("changed", treeChanged)
+            evaluateActionNotice(treeChanged, s.id, screenKeeper.isLocked(), after?.packageName)?.let { appendNotice(payload, it) }
+        }
+        return CommandResult.Ok(payload)
     }
 
     /**
@@ -1273,6 +1362,100 @@ class PhoneController(private val context: Context) : CommandHandler {
             "phone_launch", "phone_open_url", "phone_snapshot", "phone_screenshot",
             "phone_tap", "phone_long_press", "phone_swipe", "phone_type", "phone_key", "phone_wait",
         )
+
+        /** Actions expected to change the screen; used to attach `changed` and no-change notices. */
+        internal val VERIFIED_ACTIONS = setOf(
+            "phone_tap", "phone_long_press", "phone_swipe", "phone_type", "phone_key",
+        )
+
+        /** System permission dialog packages that Android/ROMs block from background taps while locked. */
+        internal val PERMISSION_PACKAGES = setOf(
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.lbe.security.miui",
+        )
+
+        internal const val BLACK_FRAME_NOTICE =
+            "This screenshot is completely black: the display is not compositing frames (the phone may be asleep or the window is protected)."
+
+        /** True when [snap] carries an actual element tree (not an empty/tree-less canvas). */
+        internal fun hasTree(snap: UiSnapshot?): Boolean = snap != null && !snap.unreadable && snap.refs.isNotEmpty()
+
+        /**
+         * Compares two snapshots by their element trees. Returns null when neither side has any
+         * elements (e.g. a Flutter/WebView canvas with 0 refs), deferring change detection to
+         * screenshot frame-hash comparison instead of falsely comparing two identical empty headers.
+         */
+        internal fun compareTrees(before: UiSnapshot?, after: UiSnapshot?): Boolean? {
+            if (before == null || after == null) return null
+            val bHas = hasTree(before)
+            val aHas = hasTree(after)
+            if (!bHas && !aHas) return null
+            if (bHas != aHas) return true
+            return before.text != after.text
+        }
+
+        internal data class TypeEffect(val verified: Boolean?, val changed: Boolean?, val notice: String?)
+
+        internal fun appendNotice(payload: JSONObject, text: String) {
+            val existing = payload.optString("notice")
+            if (existing.isEmpty()) payload.put("notice", text)
+            else if (text !in existing) payload.put("notice", "$existing\n$text")
+        }
+
+        internal fun evaluateActionNotice(
+            changed: Boolean?,
+            displayId: Int,
+            locked: Boolean,
+            afterPackage: String?,
+        ): String? {
+            if (changed != false) return null
+            if (displayId > 0 && locked && afterPackage in PERMISSION_PACKAGES) {
+                return "The screen did not change: this is an OS permission dialog while the phone is locked. " +
+                    "Android/ROM blocks interacting with system permission dialogs until the phone's main screen is unlocked."
+            }
+            return "The screen did not change after this action."
+        }
+
+        internal fun evaluateTypeEffect(
+            requested: String,
+            beforeText: String?,
+            afterText: String?,
+            isPassword: Boolean,
+            beforeTree: String?,
+            beforeUnreadable: Boolean,
+            afterTree: String?,
+            afterUnreadable: Boolean,
+        ): TypeEffect {
+            val treeComparable = beforeTree != null && !beforeUnreadable && afterTree != null && !afterUnreadable
+            val treeChanged = if (treeComparable) beforeTree != afterTree else null
+            if (isPassword) {
+                return TypeEffect(verified = null, changed = treeChanged, notice = null)
+            }
+            if (afterText != null) {
+                val verified = afterText == requested
+                val textChanged = beforeText?.let { afterText != it }
+                val changed = when {
+                    textChanged == true || treeChanged == true -> true
+                    textChanged == false && treeChanged != true -> false
+                    else -> treeChanged
+                }
+                val notice = if (!verified) {
+                    if (afterText.isEmpty()) {
+                        "The input field is still empty after typing (the app accepted ACTION_SET_TEXT but did not keep the text)."
+                    } else {
+                        "After typing, the input field reads \"${afterText.take(80)}\" instead of the requested text."
+                    }
+                } else null
+                return TypeEffect(verified = verified, changed = changed, notice = notice)
+            }
+            // Node could not be refreshed (e.g., screen navigated or input closed after typing).
+            return if (treeChanged == false) {
+                TypeEffect(verified = false, changed = false, notice = "The screen did not change after typing.")
+            } else {
+                TypeEffect(verified = null, changed = treeChanged, notice = null)
+            }
+        }
 
         /** Actions that change the screen and so are held to a tempo. */
         private val PACED = setOf("phone_launch", "phone_open_url", "phone_tap", "phone_long_press", "phone_swipe", "phone_type", "phone_key")

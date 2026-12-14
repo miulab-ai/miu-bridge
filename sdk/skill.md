@@ -38,10 +38,11 @@ only entrance.
 
 Every action waits for the screen to settle (up to ~4.5 s if a spinner appears) and **returns the new
 `Screen`** directly — do not follow an action with a fixed `sleep()` or a redundant `snapshot()`.
-`Screen` fields: `.text`, `.lines`, `.texts()`, `.find(regex)` (ref), `.package`, `.done`, `.warning`,
-`.notice`, `.loading`, `.restarted`, `.protected`, `.screenshot`. Each line has `[e5] role "label" @x,y #id`
-where `@x,y` is already in phone pixels. `type(text, target?)` replaces the input's text; `swipe("up")`
-scrolls down.
+`Screen` fields: `.text`, `.lines`, `.texts()`, `.find(regex)` (ref), `.package`, `.done`, `.changed`
+(`false` when neither tree nor screenshot changed), `.verified` (`type()` read-back), `.black` (all-black
+screenshot), `.warning`, `.notice`, `.loading`, `.restarted`, `.protected`, `.screenshot`. Each line has
+`[e5] role "label" @x,y #id` where `@x,y` is already in phone pixels. `type(text, target?)` replaces the
+input's text; `swipe("up")` scrolls down.
 
 ## Elements, screenshots, and sound
 

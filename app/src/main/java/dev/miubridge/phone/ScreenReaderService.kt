@@ -277,13 +277,32 @@ class ScreenReaderService : AccessibilityService() {
             watchMainUntil = SystemClock.uptimeMillis() + durationMs
         }
 
+        /** Result of attempting to replace an editable node's text via accessibility. */
+        data class SetTextOutcome(
+            val ok: Boolean,
+            val target: AccessibilityNodeInfo? = null,
+            val beforeText: String? = null,
+            val isPassword: Boolean = false,
+        )
+
         /** Replaces the text of [node] (or its first editable descendant). */
-        fun setText(node: AccessibilityNodeInfo, text: String): Boolean {
+        fun setText(node: AccessibilityNodeInfo, text: String): SetTextOutcome {
             node.refresh()
-            val target = if (node.isEditable) node else firstEditable(node) ?: return false
+            val target = if (node.isEditable) node else firstEditable(node) ?: return SetTextOutcome(false)
+            val isPassword = target.isPassword
+            val beforeText = if (isPassword) null else readFieldText(target)
             target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
-            return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            return SetTextOutcome(ok, target, beforeText, isPassword)
+        }
+
+        /** Reads the live text of an editable node after refreshing, treating hint text as empty. */
+        fun readFieldText(target: AccessibilityNodeInfo): String? {
+            if (!target.refresh()) return null
+            val raw = target.text?.toString() ?: return ""
+            val hint = target.hintText?.toString()
+            return if (hint != null && raw == hint) "" else raw
         }
 
         private fun firstEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
