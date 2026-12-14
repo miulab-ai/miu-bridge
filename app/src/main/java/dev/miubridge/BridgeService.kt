@@ -14,6 +14,7 @@ import android.os.SystemClock
 import dev.miubridge.core.Awake
 import dev.miubridge.server.McpServer
 import dev.miubridge.server.RelayClient
+import dev.miubridge.server.WxProxyClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +31,7 @@ class BridgeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var server: McpServer? = null
     private var relay: RelayClient? = null
+    private var wxproxy: WxProxyClient? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -40,6 +42,12 @@ class BridgeService : Service() {
             // Awake long enough for the relay link to notice it has gone quiet and reconnect.
             Awake.touch(20_000)
             scheduleTick()
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_RELOAD_WXPROXY) {
+            if (server != null) {
+                wxproxy?.start()
+            }
             return START_STICKY
         }
         if (intent?.action == ACTION_STOP) {
@@ -64,6 +72,7 @@ class BridgeService : Service() {
                 it.start()
                 _running.value = true
                 relay = RelayClient(this, it).apply { start() }
+                wxproxy = WxProxyClient(this).apply { start() }
             }
             app.phone.applyStandby(serviceRunning = true)
             scope.launch { app.phone.ensureShell() }
@@ -79,6 +88,8 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        wxproxy?.stop()
+        wxproxy = null
         relay?.stop()
         relay = null
         server?.stop()
@@ -120,6 +131,7 @@ class BridgeService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val ACTION_STOP = "dev.miubridge.STOP"
         private const val ACTION_TICK = "dev.miubridge.TICK"
+        private const val ACTION_RELOAD_WXPROXY = "dev.miubridge.RELOAD_WXPROXY"
         private const val TICK_MS = 10 * 60_000L
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running
@@ -130,6 +142,12 @@ class BridgeService : Service() {
 
         fun stop(context: Context) {
             context.startService(Intent(context, BridgeService::class.java).setAction(ACTION_STOP))
+        }
+
+        fun reloadWxProxy(context: Context) {
+            if (_running.value) {
+                context.startService(Intent(context, BridgeService::class.java).setAction(ACTION_RELOAD_WXPROXY))
+            }
         }
 
         fun wanted(context: Context) = context.getSharedPreferences("service", Context.MODE_PRIVATE).getBoolean("on", false)

@@ -102,6 +102,8 @@ import dev.miubridge.server.Account
 import dev.miubridge.server.McpServer
 import dev.miubridge.server.RelayClient
 import dev.miubridge.server.Updates
+import dev.miubridge.server.WxProxyClient
+import dev.miubridge.server.WxProxyProtocol
 import dev.miubridge.phone.AppPolicy
 import dev.miubridge.phone.RiskyApps
 import dev.miubridge.ui.AppIcons
@@ -161,6 +163,7 @@ class MainActivity : ComponentActivity() {
         val running by BridgeService.running.collectAsState()
         val phone by app.phone.state.collectAsState()
         val relay by RelayClient.state.collectAsState()
+        val wxproxy by WxProxyClient.state.collectAsState()
         var linked by remember { mutableStateOf(account.linked) }
         var connectSheet by remember { mutableStateOf(false) }
         var update by remember { mutableStateOf<Updates.Release?>(null) }
@@ -214,7 +217,7 @@ class MainActivity : ComponentActivity() {
                 }
               } else {
                 update?.let { release -> item { UpdateCard(release) } }
-                item { StatusCard(running, phone, relay, linked) }
+                item { StatusCard(running, phone, relay, wxproxy, linked) }
                 item { SectionTitle(stringResource(R.string.section_connect)) }
                 item {
                     ConnectCard(account, linked, running, relay, ::say, onConnect = { connectSheet = true }) {
@@ -226,7 +229,7 @@ class MainActivity : ComponentActivity() {
                 item { SetupCard(phone, resumes, ::say) }
                 item { SectionTitle(stringResource(R.string.section_more)) }
                 item {
-                    MoreCard(account, ::say) {
+                    MoreCard(account, wxproxy, ::say) {
                         linked = account.linked
                         restartService()
                     }
@@ -350,7 +353,7 @@ class MainActivity : ComponentActivity() {
     private class Look(val title: String, val body: String, val icon: ImageVector, val container: Color, val content: Color)
 
     @Composable
-    private fun StatusCard(running: Boolean, phone: PhoneState, relay: RelayClient.State, linked: Boolean) {
+    private fun StatusCard(running: Boolean, phone: PhoneState, relay: RelayClient.State, wxproxy: WxProxyClient.State, linked: Boolean) {
         val scheme = MaterialTheme.colorScheme
         val scope = rememberCoroutineScope()
         var watching by remember { mutableStateOf(false) }
@@ -382,6 +385,9 @@ class MainActivity : ComponentActivity() {
                     StatusPill(stringResource(R.string.pill_screen), ready)
                     StatusPill(stringResource(R.string.pill_reader), ready && phone.a11yReady)
                     StatusPill(stringResource(R.string.pill_remote), running && relay.connected)
+                    if (wxproxy.enabled || wxproxy.configured) {
+                        StatusPill(stringResource(R.string.pill_wxproxy), running && wxproxy.connected)
+                    }
                 }
                 Spacer(Modifier.height(20.dp))
                 if (running) {
@@ -1187,11 +1193,15 @@ If you call the address with your own HTTP client, send a User-Agent header that
     // ---- more ----
 
     @Composable
-    private fun MoreCard(account: Account, say: (String) -> Unit, onAccountChanged: () -> Unit) {
+    private fun MoreCard(account: Account, wxproxy: WxProxyClient.State, say: (String) -> Unit, onAccountChanged: () -> Unit) {
         val app = application as App
         val scope = rememberCoroutineScope()
         var relayDialog by remember { mutableStateOf(false) }
         var relayUrl by remember { mutableStateOf(account.baseUrl) }
+        var wxproxyDialog by remember { mutableStateOf(false) }
+        var wxproxyCfg by remember { mutableStateOf(WxProxyClient.Config.load(this)) }
+        val wxproxySavedMsg = stringResource(R.string.wxproxy_saved)
+        val wxproxyClearedMsg = stringResource(R.string.wxproxy_cleared)
         var standby by remember { mutableStateOf(app.phone.standby) }
         var confirmRotate by remember { mutableStateOf(false) }
         val replaced = stringResource(R.string.token_replaced)
@@ -1284,6 +1294,23 @@ If you call the address with your own HTTP client, send a User-Agent header that
                 colors = clearItem(),
                 modifier = Modifier.clickable { relayDialog = true },
             )
+            val wxSummary = when {
+                wxproxy.message.isNotBlank() && (wxproxy.enabled || wxproxy.configured) -> wxproxy.message
+                wxproxyCfg.enabled && wxproxyCfg.isValid -> stringResource(R.string.wxproxy_connecting)
+                wxproxyCfg.isValid -> stringResource(R.string.wxproxy_off)
+                else -> stringResource(R.string.wxproxy_not_configured)
+            }
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.wxproxy_title)) },
+                supportingContent = { Text(wxSummary) },
+                leadingContent = { Icon(AppIcons.Cloud, null) },
+                trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                colors = clearItem(),
+                modifier = Modifier.clickable {
+                    wxproxyCfg = WxProxyClient.Config.load(this@MainActivity)
+                    wxproxyDialog = true
+                },
+            )
             ListItem(
                 headlineContent = { Text(stringResource(R.string.rotate_title)) },
                 supportingContent = { Text(stringResource(R.string.rotate_body)) },
@@ -1324,6 +1351,100 @@ If you call the address with your own HTTP client, send a User-Agent header that
                     Row {
                         if (!account.usesDefaultRelay) TextButton(onClick = { apply("") }) { Text(stringResource(R.string.relay_use_default)) }
                         TextButton(onClick = { relayDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+                    }
+                },
+            )
+        }
+        if (wxproxyDialog) {
+            var draftEnabled by remember { mutableStateOf(wxproxyCfg.enabled) }
+            var draftUrl by remember { mutableStateOf(wxproxyCfg.wsUrl) }
+            var draftToken by remember { mutableStateOf(wxproxyCfg.tunnelToken) }
+            var invalid by remember { mutableStateOf(false) }
+            AlertDialog(
+                onDismissRequest = { wxproxyDialog = false },
+                icon = { Icon(AppIcons.Cloud, null) },
+                title = { Text(stringResource(R.string.wxproxy_dialog_title)) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(stringResource(R.string.wxproxy_dialog_body), style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        ) {
+                            Text(stringResource(R.string.wxproxy_enable), modifier = Modifier.weight(1f))
+                            Switch(checked = draftEnabled, onCheckedChange = { draftEnabled = it })
+                        }
+                        OutlinedTextField(
+                            value = draftUrl,
+                            onValueChange = {
+                                val pasted = WxProxyProtocol.parsePastedConfig(it)
+                                if (pasted != null) {
+                                    draftUrl = pasted.first
+                                    draftToken = pasted.second
+                                    draftEnabled = true
+                                } else {
+                                    draftUrl = it
+                                }
+                                invalid = false
+                            },
+                            label = { Text(stringResource(R.string.wxproxy_url_field)) },
+                            placeholder = { Text(WxProxyClient.Config.DEFAULT_WS_URL) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        )
+                        OutlinedTextField(
+                            value = draftToken,
+                            onValueChange = {
+                                val pasted = WxProxyProtocol.parsePastedConfig(it)
+                                if (pasted != null) {
+                                    draftUrl = pasted.first
+                                    draftToken = pasted.second
+                                    draftEnabled = true
+                                } else {
+                                    draftToken = it
+                                }
+                                invalid = false
+                            },
+                            label = { Text(stringResource(R.string.wxproxy_token_field)) },
+                            isError = invalid,
+                            supportingText = if (invalid) ({ Text(stringResource(R.string.wxproxy_invalid)) }) else null,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val cleanUrl = draftUrl.trim().ifEmpty { WxProxyClient.Config.DEFAULT_WS_URL }
+                        val cleanTok = draftToken.trim()
+                        if (draftEnabled && (!WxProxyProtocol.isValidWsUrl(cleanUrl) || cleanTok.length < 24)) {
+                            invalid = true
+                            return@TextButton
+                        }
+                        WxProxyClient.Config.save(this@MainActivity, cleanUrl, cleanTok, draftEnabled)
+                        wxproxyCfg = WxProxyClient.Config.load(this@MainActivity)
+                        wxproxyDialog = false
+                        if (BridgeService.running.value) {
+                            BridgeService.reloadWxProxy(this@MainActivity)
+                        } else if (draftEnabled) {
+                            BridgeService.start(this@MainActivity)
+                        }
+                        say(wxproxySavedMsg)
+                    }) { Text(stringResource(R.string.action_save)) }
+                },
+                dismissButton = {
+                    Row {
+                        if (wxproxyCfg.isValid) {
+                            TextButton(onClick = {
+                                WxProxyClient.Config.clear(this@MainActivity)
+                                wxproxyCfg = WxProxyClient.Config.load(this@MainActivity)
+                                wxproxyDialog = false
+                                BridgeService.reloadWxProxy(this@MainActivity)
+                                say(wxproxyClearedMsg)
+                            }) { Text(stringResource(R.string.action_clear)) }
+                        }
+                        TextButton(onClick = { wxproxyDialog = false }) { Text(stringResource(R.string.action_cancel)) }
                     }
                 },
             )
