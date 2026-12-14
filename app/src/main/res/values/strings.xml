@@ -337,4 +337,10 @@
     <string name="agent_notify_done">Done</string>
     <string name="agent_notify_reply_hint">Reply to the agent</string>
     <string name="agent_notify_reply">Reply</string>
+    <string name="setup_link_title">Apply pairing link?</string>
+    <string name="setup_link_body">This link will configure the following endpoints on this phone:</string>
+    <string name="setup_link_proxy_host">Home proxy: %1$s</string>
+    <string name="setup_link_relay_host">Relay: %1$s</string>
+    <string name="setup_link_apply">Apply &amp; connect</string>
+    <string name="setup_link_applied">Pairing configuration applied</string>
 </resources>

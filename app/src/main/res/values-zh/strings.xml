@@ -337,4 +337,10 @@
     <string name="agent_notify_done">完成</string>
     <string name="agent_notify_reply_hint">回复 agent</string>
     <string name="agent_notify_reply">回复</string>
+    <string name="setup_link_title">应用一键配对配置？</string>
+    <string name="setup_link_body">确认后将把以下服务配置写入本机并自动连接：</string>
+    <string name="setup_link_proxy_host">家宽代理：%1$s</string>
+    <string name="setup_link_relay_host">中转服务：%1$s</string>
+    <string name="setup_link_apply">确认应用并连接</string>
+    <string name="setup_link_applied">已完成一键配对配置</string>
 </resources>

@@ -128,6 +128,14 @@ import java.net.NetworkInterface
 class MainActivity : ComponentActivity() {
     /** Bumped on resume so settings the owner changed in system pages are read again. */
     private var resumes by mutableIntStateOf(0)
+    /** Pending generic `miubridge://setup?...` QR / deep link awaiting owner confirmation. */
+    private var pendingSetup by mutableStateOf<WxProxyProtocol.SetupLink?>(null)
+
+    private fun handleSetupIntent(intent: Intent?) {
+        val uriStr = intent?.dataString ?: return
+        val parsed = WxProxyProtocol.parseSetupUri(uriStr) ?: return
+        pendingSetup = parsed
+    }
 
     // The pairing code is typed into a notification, so the permission has to be settled before the
     // settings page covers this one: a notification posted while the question is still open is dropped.
@@ -147,7 +155,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleSetupIntent(intent)
         setContent { MiuBridgeTheme { Home() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleSetupIntent(intent)
     }
 
     override fun onResume() {
@@ -262,6 +277,64 @@ class MainActivity : ComponentActivity() {
           }
         }
         if (connectSheet) ConnectSheet(account, linked, ::say) { connectSheet = false }
+        pendingSetup?.let { setup ->
+            AlertDialog(
+                onDismissRequest = { pendingSetup = null },
+                icon = { Icon(AppIcons.Cloud, null) },
+                title = { Text(stringResource(R.string.setup_link_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.setup_link_body), style = MaterialTheme.typography.bodyMedium)
+                        if (setup.hasProxy) {
+                            Text(
+                                stringResource(R.string.setup_link_proxy_host, setup.proxyHost ?: setup.proxyWsUrl.orEmpty()),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        if (setup.hasRelay) {
+                            Text(
+                                stringResource(R.string.setup_link_relay_host, setup.relayHost ?: setup.relayUrl.orEmpty()),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingSetup = null
+                        scope.launch {
+                            var relayChanged = false
+                            if (setup.hasRelay) {
+                                if (account.useRelay(setup.relayUrl!!)) {
+                                    linked = account.linked
+                                    relayChanged = true
+                                }
+                            }
+                            if (setup.hasProxy) {
+                                WxProxyClient.Config.save(
+                                    this@MainActivity,
+                                    setup.proxyWsUrl!!,
+                                    setup.proxyToken!!,
+                                    setup.autoEnable,
+                                )
+                                if (setup.autoEnable && !BridgeService.running.value) {
+                                    BridgeService.start(this@MainActivity)
+                                } else {
+                                    BridgeService.reloadWxProxy(this@MainActivity)
+                                }
+                            }
+                            if (relayChanged) restartService()
+                            say(getString(R.string.setup_link_applied))
+                        }
+                    }) { Text(stringResource(R.string.setup_link_apply)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingSetup = null }) { Text(stringResource(R.string.action_cancel)) }
+                },
+            )
+        }
         // Owners who set up before the notice existed (or before it last changed) see it once here.
         val consent = remember { dev.miubridge.core.AppConsent(this) }
         var noticePending by remember { mutableStateOf(!consent.acceptedNotice) }

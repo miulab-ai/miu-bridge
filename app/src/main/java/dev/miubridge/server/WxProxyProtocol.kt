@@ -162,13 +162,87 @@ object WxProxyProtocol {
         return ipv4s.first()
     }
 
+    data class SetupLink(
+        val proxyWsUrl: String? = null,
+        val proxyToken: String? = null,
+        val relayUrl: String? = null,
+        val autoEnable: Boolean = true,
+    ) {
+        val hasProxy: Boolean get() = !proxyWsUrl.isNullOrBlank() && !proxyToken.isNullOrBlank()
+        val hasRelay: Boolean get() = !relayUrl.isNullOrBlank()
+        val proxyHost: String? get() = proxyWsUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+        val relayHost: String? get() = relayUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+    }
+
     /**
-     * Parses pasted config input (JSON `{ wsUrl, tunnelToken }` or `miu-wxproxy://...` query URI).
+     * Parses a generic `miubridge://setup?...` QR / deep-link URI.
+     * Supported query params (all optional, at least one of proxy or relay required):
+     *   - proxy_ws / wsUrl: wss://...
+     *   - proxy_token / tunnelToken: >= 24 chars
+     *   - relay: https://... (comma-separated allowed if every item is valid https://)
+     *   - auto_enable: "0" | "false" to save without enabling immediately (default true)
+     */
+    fun parseSetupUri(raw: String): SetupLink? {
+        val text = raw.trim()
+        if (!text.startsWith("miubridge://", ignoreCase = true)) return null
+        val uri = runCatching { java.net.URI(text) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("miubridge", ignoreCase = true)) return null
+        val host = (uri.host ?: "").lowercase()
+        val path = (uri.path ?: "").lowercase()
+        if (host != "setup" && path != "/setup") return null
+
+        val params = mutableMapOf<String, String>()
+        val rawQuery = uri.rawQuery ?: ""
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val eq = pair.indexOf('=')
+            val k = if (eq >= 0) pair.substring(0, eq) else pair
+            val v = if (eq >= 0) pair.substring(eq + 1) else ""
+            val dk = runCatching { java.net.URLDecoder.decode(k, "UTF-8") }.getOrNull()?.trim() ?: continue
+            val dv = runCatching { java.net.URLDecoder.decode(v, "UTF-8") }.getOrNull()?.trim() ?: continue
+            if (dk.isNotEmpty() && dv.isNotEmpty()) params[dk] = dv
+        }
+
+        val rawWs = params["proxy_ws"] ?: params["wsUrl"] ?: params["ws_url"]
+        val rawTok = params["proxy_token"] ?: params["tunnelToken"] ?: params["tunnel_token"]
+        val hasAnyProxy = !rawWs.isNullOrBlank() || !rawTok.isNullOrBlank()
+        val validProxyWs = if (hasAnyProxy) {
+            if (rawWs != null && rawTok != null && isValidWsUrl(rawWs) && rawTok.length >= 24 && !rawTok.any { it.isWhitespace() || it == '\u0000' }) {
+                rawWs
+            } else {
+                return null
+            }
+        } else null
+        val validProxyTok = if (validProxyWs != null) rawTok else null
+
+        val rawRelay = params["relay"]
+        val validRelay = if (!rawRelay.isNullOrBlank()) {
+            val parts = rawRelay.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.isEmpty() || parts.any { !isValidHttpsUrl(it) }) return null
+            parts.joinToString(",")
+        } else null
+
+        if (validProxyWs == null && validRelay == null) return null
+        val autoEnable = params["auto_enable"]?.lowercase() !in setOf("0", "false", "no")
+        return SetupLink(
+            proxyWsUrl = validProxyWs,
+            proxyToken = validProxyTok,
+            relayUrl = validRelay,
+            autoEnable = autoEnable,
+        )
+    }
+
+    /**
+     * Parses pasted config input (JSON `{ wsUrl, tunnelToken }` or `miubridge://setup?...` URI).
      * Returns Pair(wsUrl, tunnelToken) or null if invalid.
      */
     fun parsePastedConfig(raw: String): Pair<String, String>? {
         val text = raw.trim()
         if (text.isEmpty()) return null
+        if (text.startsWith("miubridge://", ignoreCase = true)) {
+            val link = parseSetupUri(text) ?: return null
+            return if (link.hasProxy) link.proxyWsUrl!! to link.proxyToken!! else null
+        }
         if (text.startsWith("{")) {
             val obj = runCatching { JSONObject(text) }.getOrNull() ?: return null
             val wsUrl = obj.optString("wsUrl", obj.optString("ws_url", "")).trim()
@@ -176,6 +250,12 @@ object WxProxyProtocol {
             return if (isValidWsUrl(wsUrl) && token.length >= 24) wsUrl to token else null
         }
         return null
+    }
+
+    fun isValidHttpsUrl(raw: String): Boolean {
+        val s = raw.trim()
+        if (!s.startsWith("https://")) return false
+        return s.length in 10..512 && !s.any { it.isWhitespace() || it == '\u0000' }
     }
 
     fun isValidWsUrl(raw: String): Boolean {

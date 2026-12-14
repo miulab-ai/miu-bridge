@@ -235,6 +235,32 @@ class WxProxyTest {
         }
     }
 
+    @Test
+    fun setupUriParsing() {
+        val tok = "miuw_0123456789abcdef0123456789abcdef"
+        val full = "miubridge://setup?proxy_ws=wss%3A%2F%2Frelay.example.com%2Fwxproxy%2Fws&proxy_token=$tok&relay=https%3A%2F%2Fphone.example.com"
+        val parsed = WxProxyProtocol.parseSetupUri(full)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.hasProxy)
+        assertTrue(parsed.hasRelay)
+        assertEquals("wss://relay.example.com/wxproxy/ws", parsed.proxyWsUrl)
+        assertEquals(tok, parsed.proxyToken)
+        assertEquals("https://phone.example.com", parsed.relayUrl)
+        assertEquals("relay.example.com", parsed.proxyHost)
+        assertEquals("phone.example.com", parsed.relayHost)
+        assertTrue(parsed.autoEnable)
+
+        // parsePastedConfig also accepts miubridge://setup?... URIs
+        val pasted = WxProxyProtocol.parsePastedConfig(full)
+        assertEquals("wss://relay.example.com/wxproxy/ws" to tok, pasted)
+
+        // Rejects invalid scheme, short token, or non-https relay
+        assertNull(WxProxyProtocol.parseSetupUri("https://example.com/setup?proxy_ws=wss://a.b/ws&proxy_token=$tok"))
+        assertNull(WxProxyProtocol.parseSetupUri("miubridge://setup?proxy_ws=wss://a.b/ws&proxy_token=short"))
+        assertNull(WxProxyProtocol.parseSetupUri("miubridge://setup?relay=http://insecure.example.com"))
+        assertNull(WxProxyProtocol.parseSetupUri("miubridge://other?proxy_ws=wss://a.b/ws&proxy_token=$tok"))
+    }
+
     private data class WsFrame(val opcode: Int, val payload: ByteArray)
 
     private fun readHttpLine(inp: BufferedInputStream): String? {
