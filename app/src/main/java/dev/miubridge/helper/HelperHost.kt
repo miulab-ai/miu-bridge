@@ -1,5 +1,6 @@
 package dev.miubridge.helper
 
+import android.graphics.BitmapFactory
 import android.os.Handler
 import android.util.Log
 import org.json.JSONArray
@@ -50,7 +51,7 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
     private var handedOff = -1
 
     private fun dispatch(op: String, r: JSONObject): Pair<JSONObject, ByteArray?> {
-        if (op in AGENT_INPUT) {
+        if (op in AGENT_INPUT && !isMainDisplay(r)) {
             ownerBusy()
             cast.agentActed()
         }
@@ -106,24 +107,27 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
             ok().put("woke", woke).put("display", d) to null
         }
         "sleep" -> ok().put("slept", screen.turn(on = false)) to null
-        "protected" -> ok().put("windows", org.json.JSONArray(SecureWindows.on(display()))) to null
+        "protected" -> ok().put("windows", org.json.JSONArray(SecureWindows.on(targetDisplay(r)))) to null
+        "top_package" -> ok().put("package", tasks.list().firstOrNull { it.displayId == targetDisplay(r) }?.packages?.firstOrNull() ?: JSONObject.NULL) to null
         "screenshot" -> {
-            val shot = screen.screenshot(r.optInt("maxWidth", 720), r.optInt("quality", 70))
+            val maxWidth = r.optInt("maxWidth", 720)
+            val quality = r.optInt("quality", 70)
+            val shot = if (isMainDisplay(r)) screenshotMain(maxWidth, quality) else screen.screenshot(maxWidth, quality)
             ok().put("bin", true).put("width", shot.width).put("height", shot.height) to shot.jpeg
         }
-        "tap" -> { input.tap(display(), r.getInt("x"), r.getInt("y")); ok() to null }
-        "long_press" -> { input.longPress(display(), r.getInt("x"), r.getInt("y"), r.optLong("ms", 800)); ok() to null }
+        "tap" -> { input.tap(targetDisplay(r), r.getInt("x"), r.getInt("y")); ok() to null }
+        "long_press" -> { input.longPress(targetDisplay(r), r.getInt("x"), r.getInt("y"), r.optLong("ms", 800)); ok() to null }
         "swipe" -> {
-            input.swipe(display(), r.getInt("x1"), r.getInt("y1"), r.getInt("x2"), r.getInt("y2"), r.optLong("ms", 300))
+            input.swipe(targetDisplay(r), r.getInt("x1"), r.getInt("y1"), r.getInt("x2"), r.getInt("y2"), r.optLong("ms", 300))
             ok() to null
         }
-        "key" -> { input.key(display(), r.getInt("code")); ok() to null }
+        "key" -> { input.key(targetDisplay(r), r.getInt("code")); ok() to null }
         "paste" -> {
             ShellClipboard.set(r.getString("text"))
-            input.key(display(), android.view.KeyEvent.KEYCODE_PASTE)
+            input.key(targetDisplay(r), android.view.KeyEvent.KEYCODE_PASTE)
             ok() to null
         }
-        "launch" -> start(r.optString("package").ifEmpty { null }, stringList(r.getJSONArray("intent"))) to null
+        "launch" -> start(targetDisplay(r), r.optString("package").ifEmpty { null }, stringList(r.getJSONArray("intent"))) to null
         "handoff" -> {
             val top = tasks.list().firstOrNull { it.displayId == display() } ?: throw HelperFailure("nothing is open on the background display")
             tasks.moveToDisplay(top.id, 0)
@@ -164,28 +168,45 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
     }
 
     /**
-     * Starts an intent on the background display. When the package already has a task on another
-     * display (the owner's), we ask for a new task so that task is not pulled off the owner's screen.
+     * Starts an intent on [d] (either the background display or display 0). On the background display,
+     * when the package already has a task on another display (the owner's), we ask for a new task so
+     * that task is not pulled off the owner's screen.
      */
-    private fun start(pkg: String?, intentArgs: List<String>): JSONObject {
-        val d = display()
-        // Marked before it starts: a new process is otherwise frozen within a second.
-        if (pkg != null) keepRunning.cover(listOf(pkg))
+    private fun start(d: Int, pkg: String?, intentArgs: List<String>): JSONObject {
+        val isMain = d == 0
+        // Marked before it starts: a new process on the background display is otherwise frozen within a second.
+        if (!isMain && pkg != null) keepRunning.cover(listOf(pkg))
         val before = tasks.list()
-        val onOurs = pkg != null && before.any { it.displayId == d && pkg in it.packages }
-        val elsewhere = pkg != null && before.any { it.displayId != d && pkg in it.packages }
         var flags = FLAG_NEW_TASK
-        if (elsewhere && !onOurs) flags = flags or FLAG_MULTIPLE_TASK
+        if (!isMain) {
+            val onOurs = pkg != null && before.any { it.displayId == d && pkg in it.packages }
+            val elsewhere = pkg != null && before.any { it.displayId != d && pkg in it.packages }
+            if (elsewhere && !onOurs) flags = flags or FLAG_MULTIPLE_TASK
+        }
         val res = Exec.run(listOf("am", "start", "--display", d.toString(), "-f", flags.toString()) + intentArgs, 15_000)
         val failure = res.out.lineSequence().firstOrNull { it.startsWith("Error") || it.contains("Exception") }
         if (res.code != 0 || failure != null) throw HelperFailure("am start failed: ${(failure ?: res.out).take(200).trim()}")
         val after = tasks.list()
         val top = after.firstOrNull { it.displayId == d }
-        top?.let { keepRunning.cover(it.packages) }
-        followSound(after)
-        val strayed = pkg != null && top?.packages?.contains(pkg) != true &&
+        if (!isMain) {
+            top?.let { keepRunning.cover(it.packages) }
+            followSound(after)
+        }
+        val strayed = !isMain && pkg != null && top?.packages?.contains(pkg) != true &&
             after.firstOrNull { it.displayId == 0 }?.packages?.contains(pkg) == true
         return ok().put("package", top?.packages?.firstOrNull()).put("onMainDisplay", strayed)
+    }
+
+    /** Captures the phone's own foreground screen (display 0) via `screencap -p`. */
+    private fun screenshotMain(maxWidth: Int, quality: Int): VirtualScreen.Shot {
+        val res = Exec.runBytes(listOf("screencap", "-p"), 10_000)
+        if (res.code != 0 || res.out.isEmpty()) {
+            val detail = res.err.trim().take(160)
+            throw HelperFailure("could not capture the main screen${if (detail.isNotEmpty()) ": $detail" else ""}")
+        }
+        val bitmap = BitmapFactory.decodeByteArray(res.out, 0, res.out.size)
+            ?: throw HelperFailure("could not decode the main screen screenshot")
+        return VirtualScreen.compressBitmap(bitmap, maxWidth, quality)
     }
 
     /**
@@ -247,6 +268,10 @@ internal class HelperHost(private val main: Handler, private val apk: String) {
         }
         return woke
     }
+
+    private fun isMainDisplay(r: JSONObject): Boolean = r.has("display") && r.optInt("display", -1) == 0
+
+    private fun targetDisplay(r: JSONObject): Int = if (isMainDisplay(r)) 0 else display()
 
     private fun display(): Int = screen.displayId.takeIf { it > 0 } ?: throw HelperFailure("background display not created")
 

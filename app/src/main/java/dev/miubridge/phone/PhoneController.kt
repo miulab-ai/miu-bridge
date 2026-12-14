@@ -38,6 +38,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 data class PhoneState(
@@ -69,7 +70,7 @@ class PhoneController(private val context: Context) : CommandHandler {
     private val screenKeeper = ScreenKeeper(context)
     @Volatile private var helper: HelperClient? = null
     @Volatile private var screen: Screen? = null
-    @Volatile private var lastSnapshot: UiSnapshot? = null
+    private val lastSnapshots = ConcurrentHashMap<Int, UiSnapshot>()
     @Volatile private var lastWakeAt = 0L
     @Volatile private var lastWakeLocked: Boolean? = null
     @Volatile private var lastWakeInteractive: Boolean? = null
@@ -79,6 +80,14 @@ class PhoneController(private val context: Context) : CommandHandler {
     @Volatile private var protectedCheckedAt = 0L
     @Volatile private var lastProtected: List<String> = emptyList()
     @Volatile private var pendingProtected: PendingProtected? = null
+
+    private fun lastSnapshotOf(displayId: Int): UiSnapshot? = lastSnapshots[displayId]
+
+    private fun setLastSnapshot(displayId: Int, snap: UiSnapshot?) {
+        if (snap == null) lastSnapshots.remove(displayId) else lastSnapshots[displayId] = snap
+    }
+
+    private fun backgroundSnapshot(): UiSnapshot? = screen?.id?.let { lastSnapshots[it] }
 
     private class PendingProtected(
         val displayId: Int,
@@ -131,7 +140,8 @@ class PhoneController(private val context: Context) : CommandHandler {
         val h = helper
         helper = null
         screen = null
-        lastSnapshot = null
+        lastSnapshots.clear()
+        currentPackages.clear()
         resetCaches()
         ScreenReaderService.targetDisplay = -1
         screenKeeper.release()
@@ -196,27 +206,38 @@ class PhoneController(private val context: Context) : CommandHandler {
         // Listing apps and asking for status touch nothing on the display, so they work in any state
         // and must not keep the owner's screen lit.
         val passive = name == "phone_apps" || name == "phone_status"
-        if (!passive) leaving?.cancel()
+        val isMain = try {
+            name in DISPLAY_COMMANDS && parseDisplay(params)
+        } catch (e: BadRequest) {
+            return CommandResult.Error(e.message ?: "bad request", e.code)
+        }
+        if (!passive && !isMain) leaving?.cancel()
         return try {
-            work(name, params, passive)
+            work(name, params, passive, isMain)
         } finally {
-            if (!passive) leaveAfterUse()
+            if (!passive && !isMain) leaveAfterUse()
         }
     }
 
-    private suspend fun work(name: String, params: JSONObject, passive: Boolean): CommandResult = try {
+    private suspend fun work(name: String, params: JSONObject, passive: Boolean, isMain: Boolean): CommandResult = try {
         if (!passive) {
-            screenKeeper.touch()
+            if (!isMain) screenKeeper.touch()
             restAfterIdle()
         }
-        if (!passive && screenKeeper.blocksBackground()) {
+        if (isMain) {
+            if (screenKeeper.isLocked() || !deviceInteractive()) {
+                val why = if (screenKeeper.isLocked()) "locked; ask the owner to unlock it first." else "off; ask the owner to wake it first."
+                throw BadRequest("the phone's main screen is $why", "phone_locked")
+            }
+        } else if (!passive && screenKeeper.blocksBackground()) {
             throw BadRequest("the phone is locked; on this Android version the background display cannot be used behind the lock screen. Ask the owner to unlock the phone, then retry.", "phone_locked")
         }
-        if (!passive && name in PhoneSpecs.all && screen == null && !ensureShell()) {
+        val needSetup = if (isMain) helper == null else screen == null
+        if (!passive && name in PhoneSpecs.all && needSetup && !ensureShell()) {
             throw BadRequest("the background display is not ready: ${state.value.message}", "display_not_ready")
         }
         // The background display sleeps when the phone does; wake it (and only it) before working on it.
-        if (!passive && name in PhoneSpecs.all) helper?.let { h ->
+        if (!passive && !isMain && name in PhoneSpecs.all) helper?.let { h ->
             val locked = deviceLocked()
             val interactive = deviceInteractive()
             val now = SystemClock.elapsedRealtime()
@@ -234,6 +255,8 @@ class PhoneController(private val context: Context) : CommandHandler {
                     val s = screen
                     // The helper makes the display anew when the phone locks or unlocks; the open apps move with it.
                     if (s != null && id > 0 && id != s.id) {
+                        lastSnapshots.remove(s.id)
+                        currentPackages.remove(s.id)
                         screen = Screen(id, s.width, s.height, s.dpi)
                         ScreenReaderService.targetDisplay = id
                         protectedDisplay = -1
@@ -243,7 +266,7 @@ class PhoneController(private val context: Context) : CommandHandler {
                 }
             }
         }
-        if (!passive && left) {
+        if (!passive && !isMain && left) {
             left = false
             // The app comes back to the front a moment after the display wakes; reading before that sees nothing.
             val s = screen
@@ -258,11 +281,21 @@ class PhoneController(private val context: Context) : CommandHandler {
             val s = screen
             if (h != null && s != null) runCatching { setupLock.withLock { ensureAccessibility(h, s.id) } }
         }
+        if (isMain) {
+            ScreenReaderService.touchMainWatch()
+            guardMainApp(allowLaunch = name == "phone_launch" || name == "phone_open_url")
+        }
         if (!passive && name in PhoneSpecs.all) _state.update { it.copy(lastUsedAt = SystemClock.elapsedRealtime(), resting = false) }
-        var result = if (name in PACED) paced(name, params) { run(name, params) } else run(name, params)
-        if (result is CommandResult.Ok && name in RETURNS_SCREEN && !passive) shielded(name, result)
-        if (result is CommandResult.Ok && name in RETURNS_SCREEN) result = withPicture(result, params.optBoolean("screenshot"))
-        if (restarted && result is CommandResult.Ok && !passive) {
+        val target = when {
+            passive -> null
+            isMain -> mainScreen()
+            name in DISPLAY_COMMANDS -> requireScreen()
+            else -> screen
+        }
+        var result = if (name in PACED) paced(name, params, target ?: requireScreen()) { run(name, params, target) } else run(name, params, target)
+        if (result is CommandResult.Ok && name in RETURNS_SCREEN && !passive && target != null) shielded(name, result, target)
+        if (result is CommandResult.Ok && name in RETURNS_SCREEN && target != null) result = withPicture(result, params.optBoolean("screenshot"), target)
+        if (!isMain && restarted && result is CommandResult.Ok && !passive) {
             restarted = false
             result.payload.put("restarted", true).put(
                 "notice",
@@ -284,13 +317,27 @@ class PhoneController(private val context: Context) : CommandHandler {
         pendingProtected = null
     }
 
+    /** Refuses to read or operate display 0 when the app in front is blocked by [appPolicy]. */
+    private suspend fun guardMainApp(allowLaunch: Boolean = false) {
+        if (allowLaunch) return
+        val svc = ScreenReaderService.current.value
+        val top = svc?.topPackage(0) ?: run {
+            runCatching { withHelper { it.call("top_package", JSONObject().put("display", 0), timeoutMs = 4_000) } }
+                .getOrNull()?.json?.optString("package")?.takeIf { it.isNotEmpty() && it != "null" }
+        }
+        if (!appPolicy.allows(top)) {
+            setLastSnapshot(0, null)
+            throw BadRequest(appPolicy.refusal(top), "blocked_app")
+        }
+    }
+
     /**
      * Starts an asynchronous `protected` query if the cached result is stale for the current display
      * and window version, so `dumpsys window windows` (~150–250 ms) overlaps with `svc.snapshot()`.
      */
     private fun prefetchProtected(displayId: Int, svc: ScreenReaderService, force: Boolean = false) {
         val h = helper ?: return
-        val ver = svc.windowVersion
+        val ver = svc.windowVersion(displayId)
         val now = SystemClock.elapsedRealtime()
         val stale = force ||
             displayId != protectedDisplay ||
@@ -305,7 +352,7 @@ class PhoneController(private val context: Context) : CommandHandler {
             displayId = displayId,
             windowVer = ver,
             job = scope.async(Dispatchers.IO) {
-                runCatching { h.call("protected", timeoutMs = 6_000) }.getOrNull()
+                runCatching { h.call("protected", JSONObject().put("display", displayId), timeoutMs = 6_000) }.getOrNull()
                     ?.json?.optJSONArray("windows")?.let { arr -> List(arr.length()) { arr.getString(it) } }
             },
         )
@@ -318,11 +365,10 @@ class PhoneController(private val context: Context) : CommandHandler {
      * any in-flight check started alongside `snapshot()` so same-page and window-transition checks add
      * little or no serial latency.
      */
-    private suspend fun shielded(name: String, result: CommandResult.Ok) {
-        val s = screen ?: return
+    private suspend fun shielded(name: String, result: CommandResult.Ok, s: Screen) {
         val svc = ScreenReaderService.current.value
         val pkg = result.payload.optString("package").takeIf { it.isNotEmpty() && it != "null" }
-        val ver = svc?.windowVersion ?: -1L
+        val ver = svc?.windowVersion(s.id) ?: -1L
         val now = SystemClock.elapsedRealtime()
         val pending = pendingProtected.also { pendingProtected = null }
         val mustCheck = svc == null ||
@@ -331,7 +377,7 @@ class PhoneController(private val context: Context) : CommandHandler {
             pkg != protectedPkg ||
             ver != protectedWindowVer ||
             lastProtected.isNotEmpty() ||
-            lastSnapshot?.unreadable == true ||
+            lastSnapshotOf(s.id)?.unreadable == true ||
             now - protectedCheckedAt >= PROTECTED_TTL_MS
         val names = if (!mustCheck) {
             pending?.job?.cancel()
@@ -348,7 +394,7 @@ class PhoneController(private val context: Context) : CommandHandler {
             pending?.job?.cancel()
             val h = helper ?: return
             val windows = CallTiming.measure("protected_ms") {
-                runCatching { withContext(Dispatchers.IO) { h.call("protected", timeoutMs = 6_000) } }.getOrNull()
+                runCatching { withContext(Dispatchers.IO) { h.call("protected", JSONObject().put("display", s.id), timeoutMs = 6_000) } }.getOrNull()
             }?.json?.optJSONArray("windows") ?: return
             val found = (0 until windows.length()).map { windows.getString(it) }
             protectedDisplay = s.id
@@ -359,9 +405,13 @@ class PhoneController(private val context: Context) : CommandHandler {
             found
         }
         if (names.isEmpty()) return
-        val text = "Protected from capture (FLAG_SECURE): ${names.joinToString()}. On the background display it is black " +
-            "in screenshots and in the video of a hand-off link, and taps and keys sent to it do not reach it; its " +
-            "elements still read here. Only the phone's own screen shows and operates it (phone_handoff)."
+        val text = if (s.id == 0) {
+            "Protected from capture (FLAG_SECURE): ${names.joinToString()}. Screenshots of it are black; its elements may still read here."
+        } else {
+            "Protected from capture (FLAG_SECURE): ${names.joinToString()}. On the background display it is black " +
+                "in screenshots and in the video of a hand-off link, and taps and keys sent to it do not reach it; its " +
+                "elements still read here. Only the phone's own screen shows and operates it (phone_handoff)."
+        }
         result.payload.put("protected", JSONArray(names))
         result.payload.put("notice", result.payload.optString("notice").let { if (it.isEmpty()) text else "$it\n$text" })
     }
@@ -384,9 +434,9 @@ class PhoneController(private val context: Context) : CommandHandler {
      * for one, and always when the app in front exposes no tree, since the picture is then the only
      * way to see it. Saves the second round trip a separate phone_screenshot would cost.
      */
-    private suspend fun withPicture(result: CommandResult.Ok, asked: Boolean): CommandResult.Ok {
-        if (!asked && lastSnapshot?.unreadable != true) return result
-        val shot = runCatching { screenshot() }.getOrNull() as? CommandResult.Ok ?: return result
+    private suspend fun withPicture(result: CommandResult.Ok, asked: Boolean, s: Screen): CommandResult.Ok {
+        if (!asked && lastSnapshotOf(s.id)?.unreadable != true) return result
+        val shot = runCatching { screenshot(s) }.getOrNull() as? CommandResult.Ok ?: return result
         for (key in listOf("image_width", "image_height", "scale")) result.payload.put(key, shot.payload.get(key))
         return CommandResult.Ok(result.payload, shot.images)
     }
@@ -395,16 +445,28 @@ class PhoneController(private val context: Context) : CommandHandler {
     private suspend fun status(): JSONObject {
         val s = screen
         val svc = ScreenReaderService.current.value
+        val locked = screenKeeper.isLocked()
         // Asked of a helper that is already running, never one started for this: status touches nothing.
         val handedOff = helper?.let { h ->
             runCatching { withContext(Dispatchers.IO) { h.call("handed_off", timeoutMs = 2_000) } }.getOrNull()
                 ?.json?.optString("package")?.takeIf { it.isNotEmpty() && it != "null" }
         }
+        val main = mainScreen()
+        val interactive = deviceInteractive()
+        val mainPkg = if (locked || !interactive) null else svc?.topPackage(0)
+        val mainObj = JSONObject()
+            .put("id", main.id)
+            .put("width", main.width)
+            .put("height", main.height)
+            .put("dpi", main.dpi)
+            .put("interactive", interactive)
+            .put("package", mainPkg ?: JSONObject.NULL)
+        if (mainPkg != null && !appPolicy.allows(mainPkg)) mainObj.put("blocked", true)
         val out = JSONObject()
             .put("version", context.packageManager.getPackageInfo(context.packageName, 0).versionName)
             // Which phone this is: an agent may know more than one.
             .put("device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
-            .put("locked", screenKeeper.isLocked())
+            .put("locked", locked)
             .put("blocks_background", screenKeeper.blocksBackground())
             // Put away after a while without use still counts as ready: the next call brings it back.
             .put("ready", (s != null && helper != null) || state.value.resting)
@@ -412,33 +474,40 @@ class PhoneController(private val context: Context) : CommandHandler {
             .put("reader", svc != null)
             .put("restarted", restarted)
             .put("handed_off", handedOff ?: JSONObject.NULL)
+            .put("main_display", mainObj)
         if (s != null) {
             out.put("display", JSONObject().put("id", s.id).put("width", s.width).put("height", s.height).put("dpi", s.dpi))
             // While the app is out of the foreground the display shows no window; it is still the app that comes back.
-            out.put("package", svc?.topPackage(s.id) ?: lastSnapshot?.packageName?.takeIf { left } ?: JSONObject.NULL)
+            out.put("package", svc?.topPackage(s.id) ?: backgroundSnapshot()?.packageName?.takeIf { left } ?: JSONObject.NULL)
         } else out.put("message", state.value.message)
         return out
     }
 
-    private suspend fun run(name: String, params: JSONObject): CommandResult = when (name) {
+    private suspend fun run(name: String, params: JSONObject, target: Screen?): CommandResult = when (name) {
         "phone_apps" -> CommandResult.Ok(JSONObject().put("apps", apps(params.optString("query"))))
         "phone_status" -> CommandResult.Ok(status())
-        "phone_launch" -> launch(params.str("package"))
-        "phone_snapshot" -> CommandResult.Ok(snapshot(null))
-        "phone_screenshot" -> screenshot()
-        "phone_tap" -> point(params).let { (x, y) -> act("tapped $x,$y") { it.call("tap", xy(x, y)) } }
-        "phone_long_press" -> point(params).let { (x, y) ->
-            act("long-pressed $x,$y") { it.call("long_press", xy(x, y).put("ms", 800)) }
+        "phone_launch" -> launch(target ?: requireScreen(), params.str("package"))
+        "phone_snapshot" -> CommandResult.Ok(snapshot(target ?: requireScreen(), null))
+        "phone_screenshot" -> screenshot(target ?: requireScreen())
+        "phone_tap" -> {
+            val s = target ?: requireScreen()
+            point(s, params).let { (x, y) -> act(s, "tapped $x,$y") { it.call("tap", xy(x, y, s.id)) } }
         }
-        "phone_swipe" -> swipe(params)
-        "phone_type" -> type(params.str("text", allowEmpty = true), params.optString("ref").ifBlank { null })
-        "phone_key" -> key(params.str("key"))
-        "phone_open_url" -> openUrl(params.str("url"))
+        "phone_long_press" -> {
+            val s = target ?: requireScreen()
+            point(s, params).let { (x, y) ->
+                act(s, "long-pressed $x,$y") { it.call("long_press", xy(x, y, s.id).put("ms", 800)) }
+            }
+        }
+        "phone_swipe" -> swipe(target ?: requireScreen(), params)
+        "phone_type" -> type(target ?: requireScreen(), params.str("text", allowEmpty = true), params.optString("ref").ifBlank { null })
+        "phone_key" -> key(target ?: requireScreen(), params.str("key"))
+        "phone_open_url" -> openUrl(target ?: requireScreen(), params.str("url"))
         "phone_record" -> record(params, video = true)
         "phone_listen" -> record(params, video = false)
         "phone_handoff" -> handoff()
         "phone_takeback" -> takeback()
-        "phone_wait" -> waitFor(params)
+        "phone_wait" -> waitFor(target ?: requireScreen(), params)
         else -> CommandResult.Error("unknown command $name", "unknown_tool")
     }
 
@@ -455,7 +524,7 @@ class PhoneController(private val context: Context) : CommandHandler {
     private val pacing = Pacing()
     private val slowUntil = HashMap<String, Long>()
     @Volatile private var restarted = false
-    @Volatile private var currentPackage: String? = null
+    private val currentPackages = ConcurrentHashMap<Int, String>()
 
     /**
      * No app is named: the phone's own apps and apps without internet access have no account to
@@ -478,8 +547,8 @@ class PhoneController(private val context: Context) : CommandHandler {
     }
 
     /** Holds [action] back to a human tempo, limits long runs of screens, and watches for friction. */
-    private suspend fun paced(name: String, params: JSONObject, action: suspend () -> CommandResult): CommandResult {
-        val target = if (name == "phone_launch") params.optString("package").ifBlank { null } else currentPackage
+    private suspend fun paced(name: String, params: JSONObject, s: Screen, action: suspend () -> CommandResult): CommandResult {
+        val target = if (name == "phone_launch") params.optString("package").ifBlank { null } else currentPackages[s.id]
         val tempo = tempoFor(target)
         if (name in CHANGES_SCREEN) pacing.limitFor(target, tempo, SystemClock.elapsedRealtime())?.let { ms ->
             return CommandResult.Error(
@@ -491,11 +560,11 @@ class PhoneController(private val context: Context) : CommandHandler {
         }
         delay(pacing.waitBefore(SystemClock.elapsedRealtime()))
 
-        val before = lastSnapshot?.text
+        val before = lastSnapshotOf(s.id)?.text
         val result = action()
         if (result !is CommandResult.Ok) return result
         val pkg = result.payload.optString("package").takeIf { it.isNotEmpty() && it != "null" } ?: target
-        currentPackage = pkg
+        if (pkg != null) currentPackages[s.id] = pkg else currentPackages.remove(s.id)
         val after = result.payload.optString("snapshot")
         val readable = after.lines().size > 3
         // Without a readable tree (some apps hide it) go by the kind of action.
@@ -512,10 +581,15 @@ class PhoneController(private val context: Context) : CommandHandler {
             val alreadySlow = (slowUntil[pkg] ?: 0L) > nowMs
             slowUntil[pkg] = nowMs + SLOW_COOLDOWN_MS
             if (!alreadySlow) runCatching { onFriction?.invoke(pkg, phrase) }
+            val nextStep = if (s.id == 0) {
+                "ask the owner to clear it on their screen, and tell them what happened."
+            } else {
+                "call phone_handoff so the owner can clear it, and tell them what happened."
+            }
             result.payload.put(
                 "warning",
                 "This app is showing a rate-limit or verification screen (\"$phrase\"). Stop acting in it and do not retry: " +
-                    "call phone_handoff so the owner can clear it, and tell them what happened. From now on the phone paces this app more slowly.",
+                    "$nextStep From now on the phone paces this app more slowly.",
             )
         }
         return result
@@ -546,32 +620,32 @@ class PhoneController(private val context: Context) : CommandHandler {
         return out
     }
 
-    private suspend fun launch(pkg: String): CommandResult {
+    private suspend fun launch(s: Screen, pkg: String): CommandResult {
         if (!appPolicy.allows(pkg)) return blocked(pkg)
         val component = context.packageManager.getLaunchIntentForPackage(pkg)?.component
             ?: return CommandResult.Error("$pkg is not installed or has no launcher activity", "not_installed")
-        return startOnScreen(pkg, listOf("-a", Intent.ACTION_MAIN, "-c", Intent.CATEGORY_LAUNCHER, "-n", component.flattenToString()), "launched $pkg")
+        return startOnScreen(s, pkg, listOf("-a", Intent.ACTION_MAIN, "-c", Intent.CATEGORY_LAUNCHER, "-n", component.flattenToString()), "launched $pkg")
     }
 
-    private suspend fun openUrl(url: String): CommandResult {
+    private suspend fun openUrl(s: Screen, url: String): CommandResult {
         val uri = Uri.parse(url)
         if (uri.scheme.isNullOrBlank()) throw BadRequest("url needs a scheme, e.g. https://")
         val target = context.packageManager.resolveActivity(Intent(Intent.ACTION_VIEW, uri), PackageManager.MATCH_DEFAULT_ONLY)
             ?.activityInfo?.packageName?.takeIf { it != "android" }
         if (!appPolicy.allows(target)) return blocked(target)
-        return startOnScreen(target, listOf("-a", Intent.ACTION_VIEW, "-d", url), "opened url")
+        return startOnScreen(s, target, listOf("-a", Intent.ACTION_VIEW, "-d", url), "opened url")
     }
 
-    private suspend fun startOnScreen(pkg: String?, intent: List<String>, done: String): CommandResult {
-        val before = lastSnapshot
-        val noisy = ScreenReaderService.current.value?.isNoisy() == true
+    private suspend fun startOnScreen(s: Screen, pkg: String?, intent: List<String>, done: String): CommandResult {
+        val before = lastSnapshotOf(s.id)
+        val noisy = ScreenReaderService.current.value?.isNoisy(s.id) == true
         val reply = withHelper { h ->
-            h.call("launch", JSONObject().put("package", pkg ?: "").put("intent", JSONArray(intent)), 20_000)
+            h.call("launch", JSONObject().put("package", pkg ?: "").put("intent", JSONArray(intent)).put("display", s.id), 20_000)
         }
-        if (reply.json.optBoolean("onMainDisplay")) {
+        if (s.id > 0 && reply.json.optBoolean("onMainDisplay")) {
             return CommandResult.Error("the app opened on the owner's main screen instead of the background display (it reuses its existing task); ask the owner to close it there first", "on_main_display")
         }
-        return CommandResult.Ok(awaitFirstScreen(done, settled(before, noisy, forceProtected = true), target = pkg, previousPkg = before?.packageName))
+        return CommandResult.Ok(awaitFirstScreen(s, done, settled(s, before, noisy, forceProtected = true), target = pkg, previousPkg = before?.packageName))
     }
 
     /**
@@ -581,6 +655,7 @@ class PhoneController(private val context: Context) : CommandHandler {
      * is clear that this app shows none (its tree is hidden), for at most [timeoutMs].
      */
     private suspend fun awaitFirstScreen(
+        s: Screen,
         done: String,
         first: UiSnapshot?,
         target: String? = null,
@@ -588,10 +663,10 @@ class PhoneController(private val context: Context) : CommandHandler {
         timeoutMs: Long = 5_000,
     ): JSONObject {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        var result = snapshot(done, first)
+        var result = snapshot(s, done, first)
         var treelessSince = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
-            val snap = lastSnapshot ?: break // no accessibility service: nothing to wait on
+            val snap = lastSnapshotOf(s.id) ?: break // no accessibility service: nothing to wait on
             val stillOldApp = !target.isNullOrBlank() && snap.packageName != target &&
                 (previousPkg == null || snap.packageName == previousPkg)
             if (!stillOldApp && snap.refs.size >= 2) break
@@ -601,14 +676,15 @@ class PhoneController(private val context: Context) : CommandHandler {
                 if (treelessSince == 0L) treelessSince = now else if (now - treelessSince > 1_500) break
             } else treelessSince = 0L
             delay(250)
-            result = snapshot(done)
+            result = snapshot(s, done)
         }
         return result
     }
 
-    private suspend fun screenshot(): CommandResult {
-        val s = requireScreen()
-        val reply = withHelper { it.call("screenshot", JSONObject().put("maxWidth", 720).put("quality", 70)) }
+    private suspend fun screenshot(s: Screen): CommandResult {
+        val reply = withHelper {
+            it.call("screenshot", JSONObject().put("maxWidth", 720).put("quality", 70).put("display", s.id))
+        }
         val w = reply.json.getInt("width")
         val payload = JSONObject()
             .put("display", s.id)
@@ -618,8 +694,7 @@ class PhoneController(private val context: Context) : CommandHandler {
         return CommandResult.Ok(payload, listOfNotNull(reply.bytes))
     }
 
-    private suspend fun swipe(p: JSONObject): CommandResult {
-        val s = requireScreen()
+    private suspend fun swipe(s: Screen, p: JSONObject): CommandResult {
         val ms = p.optInt("duration_ms", 300).coerceIn(50, 5_000)
         val dir = p.optString("direction").lowercase()
         val (from, to) = if (dir.isNotEmpty()) {
@@ -638,8 +713,8 @@ class PhoneController(private val context: Context) : CommandHandler {
             if (!listOf("x1", "y1", "x2", "y2").all(p::has)) throw BadRequest("give direction, or x1, y1, x2, y2")
             checked(s, p.getInt("x1"), p.getInt("y1")) to checked(s, p.getInt("x2"), p.getInt("y2"))
         }
-        val args = JSONObject().put("x1", from.first).put("y1", from.second).put("x2", to.first).put("y2", to.second).put("ms", ms)
-        return act("swiped ${dir.ifEmpty { "${from.first},${from.second} → ${to.first},${to.second}" }}") {
+        val args = JSONObject().put("x1", from.first).put("y1", from.second).put("x2", to.first).put("y2", to.second).put("ms", ms).put("display", s.id)
+        return act(s, "swiped ${dir.ifEmpty { "${from.first},${from.second} → ${to.first},${to.second}" }}") {
             it.call("swipe", args, ms + 10_000L)
         }
     }
@@ -661,14 +736,13 @@ class PhoneController(private val context: Context) : CommandHandler {
         return CommandResult.Ok(payload, media = listOfNotNull(reply.bytes?.let { dev.miubridge.core.Media(it, mime) }))
     }
 
-    private suspend fun type(text: String, ref: String?): CommandResult {
-        val s = requireScreen()
-        // Typing goes through the accessibility service, not the helper: ask the helper whether the owner holds the display.
-        withHelper { it.call("agent_input") }
+    private suspend fun type(s: Screen, text: String, ref: String?): CommandResult {
+        // On the background display, typing goes through accessibility, not the helper: ask whether the owner holds it.
+        if (s.id > 0) withHelper { it.call("agent_input") }
         val svc = ScreenReaderService.current.value
         val node = if (ref != null) {
             if (svc == null) throw BadRequest("the accessibility service is not connected yet; try again shortly", "reader_unavailable")
-            locate(ref).node ?: throw BadRequest("$ref has no node")
+            locate(s, ref).node ?: throw BadRequest("$ref has no node")
         } else {
             svc?.focusedInput(s.id)
         }
@@ -677,18 +751,18 @@ class PhoneController(private val context: Context) : CommandHandler {
             // Locked, Android gives no app the clipboard, but the display then takes the keyboard (see
             // VirtualScreen.flagCandidates), so the text is written as a keyboard would write it.
             if (!deviceLocked()) {
-                return act("pasted ${text.length} characters into the focused field; check with phone_screenshot") {
-                    it.call("paste", JSONObject().put("text", text))
+                return act(s, "pasted ${text.length} characters into the focused field; check with phone_screenshot") {
+                    it.call("paste", JSONObject().put("text", text).put("display", s.id))
                 }
             }
             // A screen that shows no element tree (a map, a canvas, a web view) names no app; then the app
             // the keyboard is attached to is taken, unless it is the system's (the lock screen's PIN field
             // is) or one agents are kept out of: while locked, the main display shows only the lock screen.
-            val pkg = svc?.topPackage(s.id) ?: lastSnapshot?.packageName
+            val pkg = svc?.topPackage(s.id) ?: lastSnapshotOf(s.id)?.packageName
                 ?: svc?.editorPackage()?.takeIf { it !in SYSTEM_EDITORS && it != context.packageName && appPolicy.allows(it) }
             if (pkg != null && svc != null && withContext(Dispatchers.IO) { svc.typeAsKeyboard(pkg, text) }) {
-                settle()
-                return CommandResult.Ok(snapshot("typed ${text.length} characters into the focused field; check with phone_screenshot"))
+                settle(s)
+                return CommandResult.Ok(snapshot(s, "typed ${text.length} characters into the focused field; check with phone_screenshot"))
             }
             // Say what was found, not a guess at the cause: a field may well have focus.
             val editor = svc?.editorPackage()
@@ -701,22 +775,27 @@ class PhoneController(private val context: Context) : CommandHandler {
         }
         val ok = withContext(Dispatchers.IO) { ScreenReaderService.setText(node, text) }
         if (!ok) throw BadRequest("could not set text (the element is not an editable field, or the app refused)")
-        settle()
-        return CommandResult.Ok(snapshot("typed ${text.length} characters"))
+        settle(s)
+        return CommandResult.Ok(snapshot(s, "typed ${text.length} characters"))
     }
 
-    private suspend fun key(key: String): CommandResult = when (key.lowercase()) {
-        "back" -> act("pressed back") { it.call("key", JSONObject().put("code", KeyEvent.KEYCODE_BACK)) }
-        "enter" -> act("pressed enter") { it.call("key", JSONObject().put("code", KeyEvent.KEYCODE_ENTER)) }
-        "home" -> act("closed the apps on the background display") { it.call("clear") }
+    private suspend fun key(s: Screen, key: String): CommandResult = when (key.lowercase()) {
+        "back" -> act(s, "pressed back") { it.call("key", JSONObject().put("code", KeyEvent.KEYCODE_BACK).put("display", s.id)) }
+        "enter" -> act(s, "pressed enter") { it.call("key", JSONObject().put("code", KeyEvent.KEYCODE_ENTER).put("display", s.id)) }
+        "home" -> if (s.id == 0) {
+            act(s, "pressed home") { it.call("key", JSONObject().put("code", KeyEvent.KEYCODE_HOME).put("display", 0)) }
+        } else {
+            act(s, "closed the apps on the background display") { it.call("clear") }
+        }
         else -> throw BadRequest("key must be back, enter or home")
     }
 
     private suspend fun handoff(): CommandResult {
+        val s = screen
         val reply = withHelper { it.call("handoff") }
         val pkg = reply.json.optString("package")
         _state.update { it.copy(message = context.getString(R.string.phone_handed_off, pkg.ifBlank { context.getString(R.string.phone_the_app) })) }
-        lastSnapshot = null
+        if (s != null) setLastSnapshot(s.id, null)
         return CommandResult.Ok(
             JSONObject().put("moved", pkg).put("note", "The app is now on the owner's main screen; tell the owner what needs their attention. When they say they are done, phone_takeback brings it back as they left it."),
         )
@@ -724,8 +803,8 @@ class PhoneController(private val context: Context) : CommandHandler {
 
     /** Brings the app given to the owner by [handoff] back to the background display, in the state the owner left it. */
     private suspend fun takeback(): CommandResult {
-        requireScreen()
-        val before = lastSnapshot
+        val s = requireScreen()
+        val before = lastSnapshotOf(s.id)
         val reply = try {
             withHelper { it.call("takeback") }
         } catch (e: HelperError) {
@@ -737,7 +816,7 @@ class PhoneController(private val context: Context) : CommandHandler {
             withHelper { it.call("return_task", JSONObject().put("task", reply.json.getInt("task"))) }
             return blocked(pkg)
         }
-        return CommandResult.Ok(snapshot("took $pkg back from the owner's screen, as they left it", settled(before)))
+        return CommandResult.Ok(snapshot(s, "took $pkg back from the owner's screen, as they left it", settled(s, before)))
     }
 
     private fun blocked(pkg: String?) = CommandResult.Error(appPolicy.refusal(pkg), "blocked_app")
@@ -745,13 +824,12 @@ class PhoneController(private val context: Context) : CommandHandler {
     // --- shared steps ---
 
     /** Runs a helper action, waits for the display to settle, and returns the new snapshot. */
-    private suspend fun act(done: String, action: (HelperClient) -> Unit): CommandResult {
-        requireScreen()
-        val before = lastSnapshot
-        val noisy = ScreenReaderService.current.value?.isNoisy() == true
+    private suspend fun act(s: Screen, done: String, action: (HelperClient) -> Unit): CommandResult {
+        val before = lastSnapshotOf(s.id)
+        val noisy = ScreenReaderService.current.value?.isNoisy(s.id) == true
         CallTiming.measure("action_ms") { withHelper(action) }
-        val after = CallTiming.measure("settle_ms") { settled(before, noisy) }
-        return CommandResult.Ok(CallTiming.measure("read_ms") { snapshot(done, after) })
+        val after = CallTiming.measure("settle_ms") { settled(s, before, noisy) }
+        return CommandResult.Ok(CallTiming.measure("read_ms") { snapshot(s, done, after) })
     }
 
     /**
@@ -762,9 +840,8 @@ class PhoneController(private val context: Context) : CommandHandler {
      * progress indicator that was not there before is showing, which is waited out. Null when the
      * element tree cannot be read.
      */
-    private suspend fun settled(before: UiSnapshot?, noisy: Boolean = false, forceProtected: Boolean = false): UiSnapshot? {
-        settle(noisy)
-        val s = screen ?: return null
+    private suspend fun settled(s: Screen, before: UiSnapshot?, noisy: Boolean = false, forceProtected: Boolean = false): UiSnapshot? {
+        settle(s, noisy)
         val svc = ScreenReaderService.current.value ?: return null
         val start = SystemClock.elapsedRealtime()
         while (true) {
@@ -784,40 +861,43 @@ class PhoneController(private val context: Context) : CommandHandler {
     /** Set by [settled]: the screen it returned was still showing a progress indicator when time ran out. */
     @Volatile private var stillLoading = false
 
-    private suspend fun snapshot(done: String?, taken: UiSnapshot? = null): JSONObject {
-        val s = requireScreen()
+    private suspend fun snapshot(s: Screen, done: String?, taken: UiSnapshot? = null): JSONObject {
         val json = JSONObject().put("display", s.id)
         if (done != null) json.put("done", done)
         val svc = ScreenReaderService.current.value
         if (svc == null) {
-            lastSnapshot = null
+            setLastSnapshot(s.id, null)
             return json.put("snapshot", "(accessibility service not connected; use phone_screenshot)")
         }
         val snap = taken ?: run {
             prefetchProtected(s.id, svc)
             withContext(Dispatchers.IO) { svc.snapshot(s.id, s.width, s.height) }
         }
+        if (s.id == 0 && !appPolicy.allows(snap.packageName)) {
+            setLastSnapshot(0, null)
+            throw BadRequest(appPolicy.refusal(snap.packageName), "blocked_app")
+        }
         if (taken != null && stillLoading) json.put("loading", true)
-        lastSnapshot = snap
+        setLastSnapshot(s.id, snap)
         return json.put("package", snap.packageName ?: JSONObject.NULL).put("snapshot", snap.text)
     }
 
     /**
-     * Waits for the action to show up on the background display (first event within 800 ms), then for
+     * Waits for the action to show up on [s] (first event within 800 ms), then for
      * 250 ms without events, and through window transitions that briefly leave it with no window;
      * never longer than ~1.5 s (or ~450 ms when [noisy] is true, i.e. the screen was already
      * streaming continuous video/animation events before the action).
      */
-    private suspend fun settle(noisy: Boolean = false) {
+    private suspend fun settle(s: Screen, noisy: Boolean = false) {
         val svc = ScreenReaderService.current.value ?: return delay(800)
-        val display = screen?.id ?: return
+        val display = s.id
         val hadWindows = svc.hasWindows(display)
         val start = SystemClock.uptimeMillis()
         val cap = if (noisy) NOISY_SETTLE_MS else 1_500L
         delay(100)
         while (true) {
             val now = SystemClock.uptimeMillis()
-            val last = svc.lastEventAt
+            val last = svc.lastEventAt(display)
             val changed = last >= start
             val hasWin = !hadWindows || svc.hasWindows(display)
             if (now - start >= 1_500L) return
@@ -828,10 +908,9 @@ class PhoneController(private val context: Context) : CommandHandler {
         }
     }
 
-    private suspend fun point(p: JSONObject): Pair<Int, Int> {
-        val s = requireScreen()
+    private suspend fun point(s: Screen, p: JSONObject): Pair<Int, Int> {
         val target = p.optString("ref")
-        if (target.isNotBlank()) return CallTiming.measure("locate_ms") { locate(target) }.let { l ->
+        if (target.isNotBlank()) return CallTiming.measure("locate_ms") { locate(s, target) }.let { l ->
             // Land a few pixels off the centre, never on the same dot twice.
             if (pace == "fast") l.x to l.y
             else (l.x + (-3..3).random()).coerceIn(0, s.width - 1) to (l.y + (-3..3).random()).coerceIn(0, s.height - 1)
@@ -849,8 +928,7 @@ class PhoneController(private val context: Context) : CommandHandler {
      * for it to appear; it must name exactly one element. Either way the position must hold still
      * before it is used, so a page that is still loading does not shift the tap onto something else.
      */
-    private suspend fun locate(target: String, timeoutMs: Long = 3_000): Located {
-        val s = requireScreen()
+    private suspend fun locate(s: Screen, target: String, timeoutMs: Long = 3_000): Located {
         val svc = ScreenReaderService.current.value
             ?: throw BadRequest("the accessibility service is not connected, so elements cannot be found; use x and y from phone_screenshot", "reader_unavailable")
         // A look at the screen for finding the element only. It must not replace lastSnapshot: the agent
@@ -860,7 +938,7 @@ class PhoneController(private val context: Context) : CommandHandler {
 
         val key = Selector.refKey(target)
         val entry: UiRef = if (key != null) {
-            val before = lastSnapshot ?: throw BadRequest("unknown ref $target; refs come from the latest snapshot, call phone_snapshot", "not_found")
+            val before = lastSnapshotOf(s.id) ?: throw BadRequest("unknown ref $target; refs come from the latest snapshot, call phone_snapshot", "not_found")
             val known = before.refs[key] ?: throw BadRequest("unknown ref $target; refs come from the latest snapshot, call phone_snapshot", "not_found")
             val wasOneOf = before.refs.values.count { it.sameElementAs(known) }
             // Fast path: refresh the live node directly (~2 ms) instead of re-reading the whole screen.
@@ -926,8 +1004,7 @@ class PhoneController(private val context: Context) : CommandHandler {
     }
 
     /** Waits until [target] is on the screen, or (state "gone") until it no longer is. */
-    private suspend fun waitFor(p: JSONObject): CommandResult {
-        val s = requireScreen()
+    private suspend fun waitFor(s: Screen, p: JSONObject): CommandResult {
         val svc = ScreenReaderService.current.value ?: throw BadRequest("the accessibility service is not connected", "reader_unavailable")
         val target = p.str("target")
         val gone = when (p.optString("state").ifBlank { "visible" }) {
@@ -939,7 +1016,12 @@ class PhoneController(private val context: Context) : CommandHandler {
         val selector = try { Selector.parse(target) } catch (e: IllegalArgumentException) { throw BadRequest(e.message ?: "bad selector") }
         val deadline = SystemClock.elapsedRealtime() + timeout
         while (true) {
-            val snap = withContext(Dispatchers.IO) { svc.snapshot(s.id, s.width, s.height) }.also { lastSnapshot = it }
+            val snap = withContext(Dispatchers.IO) { svc.snapshot(s.id, s.width, s.height) }
+            if (s.id == 0 && !appPolicy.allows(snap.packageName)) {
+                setLastSnapshot(0, null)
+                throw BadRequest(appPolicy.refusal(snap.packageName), "blocked_app")
+            }
+            setLastSnapshot(s.id, snap)
             val present = selector.matches(snap).isNotEmpty()
             if (present != gone) {
                 return CommandResult.Ok(JSONObject().put("display", s.id).put("done", if (gone) "$target is gone" else "$target is on the screen")
@@ -1019,11 +1101,16 @@ class PhoneController(private val context: Context) : CommandHandler {
      * A screen that is not phone-shaped (a tablet, an unfolded foldable) gets an upright phone-shaped
      * column of the same height and density instead, which is what apps and agents both handle best.
      */
-    private fun displayShape(): Triple<Int, Int, Int> {
+    private fun mainScreen(): Screen {
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
         context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(metrics)
-        return shapeFor(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+        return Screen(0, metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+    }
+
+    private fun displayShape(): Triple<Int, Int, Int> {
+        val main = mainScreen()
+        return shapeFor(main.width, main.height, main.dpi)
     }
 
     /** Reuses a running helper from an earlier app process if it answers and runs this APK. */
@@ -1140,7 +1227,7 @@ class PhoneController(private val context: Context) : CommandHandler {
         return false
     }
 
-    private fun xy(x: Int, y: Int) = JSONObject().put("x", x).put("y", y)
+    private fun xy(x: Int, y: Int, displayId: Int) = JSONObject().put("x", x).put("y", y).put("display", displayId)
 
     private fun JSONObject.str(key: String, allowEmpty: Boolean = false): String {
         if (!has(key) || isNull(key)) throw BadRequest("missing $key")
@@ -1160,6 +1247,32 @@ class PhoneController(private val context: Context) : CommandHandler {
             return Triple(width, long, dpi)
         }
 
+
+        /**
+         * Resolves the optional `display` parameter: `"background"` (default) -> false,
+         * `"main"` / `"foreground"` / `0` -> true. Rejects unknown values.
+         */
+        internal fun parseDisplay(params: JSONObject): Boolean {
+            if (!params.has("display") || params.isNull("display")) return false
+            return when (val raw = params.opt("display")) {
+                is Number -> when (raw.toInt()) {
+                    0 -> true
+                    else -> throw BadRequest("display must be \"background\" (default) or \"main\"")
+                }
+                is String -> when (raw.trim().lowercase()) {
+                    "", "background", "bg", "virtual" -> false
+                    "main", "foreground", "fg", "0" -> true
+                    else -> throw BadRequest("display must be \"background\" (default) or \"main\"")
+                }
+                else -> throw BadRequest("display must be \"background\" (default) or \"main\"")
+            }
+        }
+
+        /** Commands that accept `display: "background" | "main"`. */
+        internal val DISPLAY_COMMANDS = setOf(
+            "phone_launch", "phone_open_url", "phone_snapshot", "phone_screenshot",
+            "phone_tap", "phone_long_press", "phone_swipe", "phone_type", "phone_key", "phone_wait",
+        )
 
         /** Actions that change the screen and so are held to a tempo. */
         private val PACED = setOf("phone_launch", "phone_open_url", "phone_tap", "phone_long_press", "phone_swipe", "phone_type", "phone_key")

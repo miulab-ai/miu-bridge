@@ -25,6 +25,7 @@ export class PhoneError extends Error {
 export class Screen {
   constructor(data, images = []) {
     this.data = data;
+    this.display = data.display ?? null; // display id (0 = main foreground screen, >0 = background display)
     this.text = data.snapshot ?? ""; // one line per element: [e5] button "Send" @540,1620 #send_btn
     this.package = data.package ?? null; // the app in front
     this.done = data.done ?? null; // what the action did
@@ -193,25 +194,25 @@ export class Phone {
     return { data, images, media };
   }
 
-  async #screen(tool, args, { screenshot } = {}) {
-    const { data, images } = await this.call(tool, { ...args, screenshot });
+  async #screen(tool, args, { screenshot, display } = {}) {
+    const { data, images } = await this.call(tool, { ...args, screenshot, display });
     return new Screen(data, images);
   }
 
   // --- looking ---
   /** Launchable apps: [{label, package, blocked?}]; with a query, only those whose label or package contains it. */
   async apps(query) { return (await this.call("phone_apps", { query })).data.apps ?? []; }
-  /** The phone's state without touching it: locked, ready, display {id, width, height, dpi}, package, reader, restarted, handed_off (the package the owner holds from handoff, or null), version. */
+  /** The phone's state without touching it: locked, ready, display {id, width, height, dpi}, main_display {id, width, height, dpi, package}, package, reader, restarted, handed_off, version. */
   async status() { return (await this.call("phone_status")).data; }
-  /** The screen as text. Every method that returns a Screen takes a last argument {screenshot: true} to get its picture too (screen.screenshot). */
+  /** The screen as text. Every method that returns a Screen takes a last argument {screenshot?: true, display?: "main"} to include its picture or target the foreground screen (display 0). */
   snapshot(opts) { return this.#screen("phone_snapshot", {}, opts); }
-  async screenshot() {
-    const { data, images } = await this.call("phone_screenshot");
+  async screenshot({ display } = {}) {
+    const { data, images } = await this.call("phone_screenshot", { display });
     if (!images.length) throw new PhoneError("the phone returned no image");
     return new Screenshot(data, images[0]);
   }
   /** Waits until the element is on the screen (or, state "gone", until it is not). Throws PhoneError on timeout. */
-  wait(target, { state = "visible", timeoutMs = 5000, screenshot } = {}) { return this.#screen("phone_wait", { target, state, timeout_ms: timeoutMs }, { screenshot }); }
+  wait(target, { state = "visible", timeoutMs = 5000, screenshot, display } = {}) { return this.#screen("phone_wait", { target, state, timeout_ms: timeoutMs }, { screenshot, display }); }
 
   // --- acting ---
   launch(pkg, opts) { return this.#screen("phone_launch", { package: pkg }, opts); }

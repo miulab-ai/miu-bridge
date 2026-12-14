@@ -11,6 +11,7 @@ internal object PhoneSpecs {
         "text=Send (contains), text=\"Send\" (exact), id=send_btn (the #id in snapshots), role=button[name=\"Send\"], " +
         "each optionally followed by \" >> nth=N\". A selector must match exactly one element and is waited for up to 3 s.")
     private val shot = Param("boolean", "true to also get a JPEG of the screen in the same result (image pixels × `scale` = display pixels).")
+    private val display = Param("string", "Which display to read or act on: \"background\" (default, virtual display) or \"main\" (the phone's foreground screen, display 0; requires the phone to be unlocked).")
     private val x = Param("integer", "X in display pixels, as in a snapshot's @x,y.")
     private val y = Param("integer", "Y in display pixels, as in a snapshot's @x,y.")
 
@@ -21,32 +22,33 @@ internal object PhoneSpecs {
         ),
         "phone_status" to CommandSpec(
             "The phone's state, read without touching the display: `locked`, `ready` (the background display is up), `display` " +
-                "(id, width, height, dpi), `package` (the app in front on it), `reader` (element trees are available), `restarted` " +
-                "(the display was restarted and its apps closed, not yet reported in a result), `handed_off` (the app the owner " +
-                "still holds from phone_handoff, or null) and the app `version`.",
+                "(id, width, height, dpi), `package` (the app in front on it), `main_display` (id 0, width, height, dpi, package), " +
+                "`reader` (element trees are available), `restarted` (the display was restarted and its apps closed, not yet reported " +
+                "in a result), `handed_off` (the app the owner still holds from phone_handoff, or null) and the app `version`.",
         ),
         "phone_launch" to CommandSpec(
-            "Open an app on the background display, or bring it to the front there. An app the owner has closed to agents is " +
+            "Open an app on the background display (or the foreground screen with `display: \"main\"`), or bring it to the front there. An app the owner has closed to agents is " +
                 "refused (`blocked_app`). Returns the snapshot once the app's first screen is there.",
             required = mapOf("package" to Param("string", "Package name from phone_apps, e.g. com.android.settings.")),
-            optional = mapOf("screenshot" to shot),
+            optional = mapOf("screenshot" to shot, "display" to display),
             timeoutMs = 30_000,
         ),
         "phone_snapshot" to CommandSpec(
             "The screen as text: its size and the app in front, then one line per element, `[ref] role \"text\" @x,y #id (flags)`. " +
                 "Every action returns one, so call this only to look without acting. A ref keeps working while its element is on screen.",
-            optional = mapOf("screenshot" to shot),
+            optional = mapOf("screenshot" to shot, "display" to display),
         ),
         "phone_screenshot" to CommandSpec(
             "A JPEG of the screen, about 720 px wide. Image pixels × `scale` = display pixels.",
+            optional = mapOf("display" to display),
         ),
         "phone_tap" to CommandSpec(
             "Tap an element (`ref`) or a point (`x`, `y`). $RETURNS",
-            optional = mapOf("ref" to ref, "x" to x, "y" to y, "screenshot" to shot),
+            optional = mapOf("ref" to ref, "x" to x, "y" to y, "screenshot" to shot, "display" to display),
         ),
         "phone_long_press" to CommandSpec(
             "Long-press an element (`ref`) or a point (`x`, `y`) for about 0.8 s. $RETURNS",
-            optional = mapOf("ref" to ref, "x" to x, "y" to y, "screenshot" to shot),
+            optional = mapOf("ref" to ref, "x" to x, "y" to y, "screenshot" to shot, "display" to display),
         ),
         "phone_swipe" to CommandSpec(
             "Swipe by `direction`, or between two points. The direction is the finger's: \"up\" moves the finger up, which shows " +
@@ -59,6 +61,7 @@ internal object PhoneSpecs {
                 "y2" to Param("integer", "End Y."),
                 "duration_ms" to Param("integer", "Swipe duration, default 300."),
                 "screenshot" to shot,
+                "display" to display,
             ),
         ),
         "phone_type" to CommandSpec(
@@ -66,17 +69,17 @@ internal object PhoneSpecs {
                 "(WeChat, for one) hide their fields from the element tree; the text then goes into whatever has focus, so tap " +
                 "the field first and check the result with a screenshot. It does not submit: use phone_key enter or the app's button. $RETURNS",
             required = mapOf("text" to Param("string", "The full new text of the field.")),
-            optional = mapOf("ref" to Param("string", "The input, as a ref or a selector (e.g. role=input, id=search_box)."), "screenshot" to shot),
+            optional = mapOf("ref" to Param("string", "The input, as a ref or a selector (e.g. role=input, id=search_box)."), "screenshot" to shot, "display" to display),
         ),
         "phone_key" to CommandSpec(
-            "Press back, enter or home. Home closes every app on the background display. $RETURNS",
+            "Press back, enter or home. On the background display, home closes every app there; on `display: \"main\"`, home presses the system Home key. $RETURNS",
             required = mapOf("key" to Param("string", "back | enter | home")),
-            optional = mapOf("screenshot" to shot),
+            optional = mapOf("screenshot" to shot, "display" to display),
         ),
         "phone_open_url" to CommandSpec(
             "Open a URL or deep link with the app that handles it. $RETURNS",
             required = mapOf("url" to Param("string", "Absolute URL, e.g. https://example.com or an app deep link.")),
-            optional = mapOf("screenshot" to shot),
+            optional = mapOf("screenshot" to shot, "display" to display),
         ),
         "phone_wait" to CommandSpec(
             "Wait until an element is on the screen, or until it is gone (a spinner, a dialog), and return the snapshot at that " +
@@ -86,6 +89,7 @@ internal object PhoneSpecs {
                 "state" to Param("string", "visible (default) or gone."),
                 "timeout_ms" to Param("integer", "How long to wait, default 5000, at most 20000."),
                 "screenshot" to shot,
+                "display" to display,
             ),
             timeoutMs = 30_000,
         ),
@@ -116,8 +120,9 @@ internal object PhoneSpecs {
     val guide = """
         # Miu Bridge
 
-        You operate apps on an Android phone, on a background display its owner does not see. Their own screen is
-        untouched, and you cannot reach it.
+        You operate apps on an Android phone. By default, calls run on a background display the owner does not see,
+        leaving their own screen untouched. Pass `display: "main"` on screen/action calls to read or operate the
+        phone's foreground screen (display 0) when it is unlocked and the owner opened something there for you.
 
         ## How to work
 

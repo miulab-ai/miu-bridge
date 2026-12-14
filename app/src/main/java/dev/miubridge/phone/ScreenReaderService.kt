@@ -12,34 +12,42 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Reads the background display's windows only. Events are reduced to "something on the background
- * display changed at time T" (by window id); no event or node content from other displays is read.
+ * Reads the background display's windows, and (when explicitly asked) the main foreground display (0).
+ * Events are reduced per display to "something on display D changed at time T" (by window id).
  */
 class ScreenReaderService : AccessibilityService() {
-    /** Uptime of the last event from a window on the target display. */
-    @Volatile var lastEventAt = 0L
-        private set
+    private class DisplayEvents {
+        @Volatile var lastEventAt = 0L
+        @Volatile var windowVersion = 0L
+        @Volatile var eventAt0 = 0L
+        @Volatile var eventAt1 = 0L
+        @Volatile var eventAt2 = 0L
+        var windowIds: Set<Int> = emptySet()
+        var idsRefreshedAt = 0L
 
-    /** Bumped whenever windows on the target display are added, removed, or change state. */
-    @Volatile var windowVersion = 0L
-        private set
-
-    // Last 3 event timestamps on the target display, for detecting continuously animating screens (e.g. video).
-    @Volatile private var eventAt0 = 0L
-    @Volatile private var eventAt1 = 0L
-    @Volatile private var eventAt2 = 0L
-
-    /** True when the target display is already streaming continuous events (playing video, live ticker). */
-    fun isNoisy(now: Long = SystemClock.uptimeMillis()): Boolean {
-        val latest = eventAt0
-        val oldest = eventAt2
-        return latest > 0 && oldest > 0 && now - latest <= 250L && latest - oldest <= 600L
+        fun isNoisy(now: Long): Boolean {
+            val latest = eventAt0
+            val oldest = eventAt2
+            return latest > 0 && oldest > 0 && now - latest <= 250L && latest - oldest <= 600L
+        }
     }
 
-    private var targetWindowIds: Set<Int> = emptySet()
-    private var idsRefreshedAt = 0L
+    private val displayEvents = ConcurrentHashMap<Int, DisplayEvents>()
+
+    private fun tracker(display: Int): DisplayEvents = displayEvents.getOrPut(display) { DisplayEvents() }
+
+    /** Uptime of the last event from a window on [display]. */
+    fun lastEventAt(display: Int = targetDisplay): Long = displayEvents[display]?.lastEventAt ?: 0L
+
+    /** Bumped whenever windows on [display] are added, removed, or change state. */
+    fun windowVersion(display: Int = targetDisplay): Long = displayEvents[display]?.windowVersion ?: 0L
+
+    /** True when [display] is already streaming continuous events (playing video, live ticker). */
+    fun isNoisy(display: Int = targetDisplay, now: Long = SystemClock.uptimeMillis()): Boolean =
+        displayEvents[display]?.isNoisy(now) == true
 
     override fun onServiceConnected() {
         connected.value = this
@@ -58,29 +66,35 @@ class ScreenReaderService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val display = targetDisplay
-        if (event == null || display <= 0) return
+        if (event == null) return
         val now = SystemClock.uptimeMillis()
+        val bg = targetDisplay
+        if (bg > 0) recordEvent(bg, event, now)
+        if (now <= watchMainUntil) recordEvent(0, event, now)
+    }
+
+    private fun recordEvent(display: Int, event: AccessibilityEvent, now: Long) {
+        val t = tracker(display)
         val windowId = event.windowId
-        val stale = windowId !in targetWindowIds && now - idsRefreshedAt > 200
+        val stale = windowId !in t.windowIds && now - t.idsRefreshedAt > 200
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED || stale) {
             val ids = windowsOn(display).map { it.id }.toSet()
-            idsRefreshedAt = now
-            if (ids != targetWindowIds) {
-                targetWindowIds = ids
-                lastEventAt = now
-                windowVersion++
+            t.idsRefreshedAt = now
+            if (ids != t.windowIds) {
+                t.windowIds = ids
+                t.lastEventAt = now
+                t.windowVersion++
             }
         }
-        if (windowId in targetWindowIds) {
-            eventAt2 = eventAt1
-            eventAt1 = eventAt0
-            eventAt0 = now
-            lastEventAt = now
+        if (windowId in t.windowIds) {
+            t.eventAt2 = t.eventAt1
+            t.eventAt1 = t.eventAt0
+            t.eventAt0 = now
+            t.lastEventAt = now
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
             ) {
-                windowVersion++
+                t.windowVersion++
             }
         }
     }
@@ -221,10 +235,23 @@ class ScreenReaderService : AccessibilityService() {
     fun focusedInput(display: Int): AccessibilityNodeInfo? =
         windowsOn(display).firstNotNullOfOrNull { w -> w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } }
 
-    /** The windows on [display], without the keyboard: it is not part of any app, and text goes in through phone_type. */
-    private fun windowsOn(display: Int): List<AccessibilityWindowInfo> =
-        if (display <= 0) emptyList()
-        else windowsOnAllDisplays.get(display).orEmpty().filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+    /**
+     * The windows on [display], without the keyboard or accessibility overlays. On display 0,
+     * status/navigation bars (TYPE_SYSTEM) are dropped whenever an application window is showing
+     * so they do not clutter the tree or falsely shadow app elements in [verifyRef].
+     */
+    private fun windowsOn(display: Int): List<AccessibilityWindowInfo> {
+        if (display < 0) return emptyList()
+        val raw = (windowsOnAllDisplays.get(display) ?: if (display == 0) windows else null)
+            .orEmpty()
+            .filter {
+                it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                    it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+            }
+        return if (display == 0 && raw.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }) {
+            raw.filter { it.type != AccessibilityWindowInfo.TYPE_SYSTEM }
+        } else raw
+    }
 
     companion object {
         private const val TAG = "ScreenReaderService"
@@ -240,8 +267,15 @@ class ScreenReaderService : AccessibilityService() {
         internal val connected = MutableStateFlow<ScreenReaderService?>(null)
         val current: StateFlow<ScreenReaderService?> = connected
 
-        /** The background display to watch; -1 when none. Display 0 is never read. */
+        /** The background display to watch; -1 when none. */
         @Volatile var targetDisplay = -1
+
+        /** Uptime deadline until which display 0 events are tracked for settling; avoids overhead while idle. */
+        @Volatile private var watchMainUntil = 0L
+
+        fun touchMainWatch(durationMs: Long = 60_000L) {
+            watchMainUntil = SystemClock.uptimeMillis() + durationMs
+        }
 
         /** Replaces the text of [node] (or its first editable descendant). */
         fun setText(node: AccessibilityNodeInfo, text: String): Boolean {

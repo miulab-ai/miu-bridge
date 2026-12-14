@@ -225,14 +225,7 @@ internal class VirtualScreen(private val main: Handler) {
         }
         tight.rewind()
         val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(tight) }
-        val scaled = if (w > maxWidth) {
-            Bitmap.createScaledBitmap(full, maxWidth, (h.toLong() * maxWidth / w).toInt(), true).also { full.recycle() }
-        } else full
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 95), out)
-        val shot = Shot(out.toByteArray(), scaled.width, scaled.height)
-        scaled.recycle()
-        return shot
+        return compressBitmap(full, maxWidth, quality)
     }
 
     /**
@@ -268,7 +261,21 @@ internal class VirtualScreen(private val main: Handler) {
         }
     }
 
-    private companion object {
+    companion object {
+        internal fun compressBitmap(full: Bitmap, maxWidth: Int, quality: Int): Shot {
+            val w = full.width
+            val h = full.height
+            val scaled = if (w > maxWidth && maxWidth > 0) {
+                Bitmap.createScaledBitmap(full, maxWidth, (h.toLong() * maxWidth / w).toInt().coerceAtLeast(1), true)
+                    .also { full.recycle() }
+            } else full
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 95), out)
+            val shot = Shot(out.toByteArray(), scaled.width, scaled.height)
+            scaled.recycle()
+            return shot
+        }
+
         // android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_* (several are hidden).
         const val PUBLIC = 1 shl 0
         const val OWN_CONTENT_ONLY = 1 shl 3

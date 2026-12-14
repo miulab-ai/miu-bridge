@@ -179,13 +179,13 @@ class ScriptRunner(private val context: Context, private val tools: CommandHandl
               return r;
             }
             function __target(t) { return typeof t === 'string' ? {ref: t} : (t || {}); }
-            function __opts(args, opts) { if (opts && opts.screenshot) args.screenshot = true; return args; }
+            function __opts(args, opts) { if (opts && opts.screenshot) args.screenshot = true; if (opts && opts.display !== undefined) args.display = opts.display; return args; }
             var phone = {
               call: function (name, args) { return call(name, args); },
               apps: function (query) { return call('phone_apps', {query: query}).apps || []; },
               status: function () { return call('phone_status', {}); },
               snapshot: function (opts) { return __screen(call('phone_snapshot', __opts({}, opts))); },
-              screenshot: function () { return call('phone_screenshot', {}); },
+              screenshot: function (opts) { return call('phone_screenshot', __opts({}, opts)); },
               wait: function (target, o) {
                 o = o || {};
                 return __screen(call('phone_wait', __opts({target: target, state: o.state || 'visible', timeout_ms: o.timeoutMs || 5000}, o)));
