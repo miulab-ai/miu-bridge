@@ -223,8 +223,15 @@ class PhoneController(private val context: Context) : CommandHandler {
     }
 
     private suspend fun work(name: String, params: JSONObject, passive: Boolean, isMain: Boolean): CommandResult = try {
+        val isShell = name == "phone_shell"
+        if (isShell && !shellAccess) {
+            throw BadRequest(
+                "Shell access is turned off on this phone. Ask the owner to turn it on in Miu Bridge (More → Shell access) if you need shell commands.",
+                "shell_disabled",
+            )
+        }
         if (!passive) {
-            if (!isMain) screenKeeper.touch()
+            if (!isMain && !isShell) screenKeeper.touch()
             restAfterIdle()
         }
         if (isMain) {
@@ -232,15 +239,15 @@ class PhoneController(private val context: Context) : CommandHandler {
                 val why = if (screenKeeper.isLocked()) "locked; ask the owner to unlock it first." else "off; ask the owner to wake it first."
                 throw BadRequest("the phone's main screen is $why", "phone_locked")
             }
-        } else if (!passive && screenKeeper.blocksBackground()) {
+        } else if (!passive && !isShell && screenKeeper.blocksBackground()) {
             throw BadRequest("the phone is locked; on this Android version the background display cannot be used behind the lock screen. Ask the owner to unlock the phone, then retry.", "phone_locked")
         }
-        val needSetup = if (isMain) helper == null else screen == null
+        val needSetup = if (isMain || isShell) helper == null else screen == null
         if (!passive && name in PhoneSpecs.all && needSetup && !ensureShell()) {
             throw BadRequest("the background display is not ready: ${state.value.message}", "display_not_ready")
         }
         // The background display sleeps when the phone does; wake it (and only it) before working on it.
-        if (!passive && !isMain && name in PhoneSpecs.all) helper?.let { h ->
+        if (!passive && !isMain && !isShell && name in PhoneSpecs.all) helper?.let { h ->
             val locked = deviceLocked()
             val interactive = deviceInteractive()
             val now = SystemClock.elapsedRealtime()
@@ -270,7 +277,7 @@ class PhoneController(private val context: Context) : CommandHandler {
                 }
             }
         }
-        if (!passive && !isMain && left) {
+        if (!passive && !isMain && !isShell && left) {
             left = false
             // The app comes back to the front a moment after the display wakes; reading before that sees nothing.
             val s = screen
@@ -526,6 +533,7 @@ class PhoneController(private val context: Context) : CommandHandler {
             .put("reader", svc != null)
             .put("restarted", restarted)
             .put("handed_off", handedOff ?: JSONObject.NULL)
+            .put("shell", shellAccess)
             .put("main_display", mainObj)
         if (s != null) {
             out.put("display", JSONObject().put("id", s.id).put("width", s.width).put("height", s.height).put("dpi", s.dpi))
@@ -560,7 +568,41 @@ class PhoneController(private val context: Context) : CommandHandler {
         "phone_handoff" -> handoff()
         "phone_takeback" -> takeback()
         "phone_wait" -> waitFor(target ?: requireScreen(), params)
+        "phone_shell" -> runShell(params)
         else -> CommandResult.Error("unknown command $name", "unknown_tool")
+    }
+
+    /** Whether the owner has explicitly opted in to `phone_shell` in Miu Bridge's settings menu (off by default). */
+    var shellAccess: Boolean
+        get() = prefs.getBoolean("shell_access", false)
+        set(value) { prefs.edit().putBoolean("shell_access", value).apply() }
+
+    private suspend fun runShell(params: JSONObject): CommandResult {
+        if (!shellAccess) {
+            return CommandResult.Error(
+                "Shell access is turned off on this phone. Ask the owner to turn it on in Miu Bridge (More → Shell access) if you need shell commands.",
+                "shell_disabled",
+            )
+        }
+        val command = params.str("command").trim()
+        if (command.isEmpty()) throw BadRequest("command is required")
+        val timeoutS = params.optInt("timeout_s", 30).coerceIn(1, 120)
+        val timeoutMs = timeoutS * 1000L
+        val reply = withHelper {
+            it.call(
+                "exec",
+                JSONObject().put("argv", JSONArray(listOf("sh", "-c", command))).put("timeoutMs", timeoutMs),
+                timeoutMs + 5_000L,
+            )
+        }
+        val raw = reply.json.optString("out", "")
+        val truncated = raw.length > MAX_SHELL_OUTPUT
+        val out = if (truncated) raw.take(MAX_SHELL_OUTPUT) else raw
+        val payload = JSONObject()
+            .put("exit_code", reply.json.optInt("code", 0))
+            .put("output", out)
+        if (truncated) payload.put("truncated", true)
+        return CommandResult.Ok(payload)
     }
 
     // --- pacing ---
@@ -1475,6 +1517,7 @@ class PhoneController(private val context: Context) : CommandHandler {
         /** How long an action that changed nothing is given to show its effect. */
         private const val UNCHANGED_WAIT_MS = 1_500L
         private const val SLOW_COOLDOWN_MS = 30 * 60_000L
+        private const val MAX_SHELL_OUTPUT = 65_536
         private const val TAG = "PhoneController"
         private const val ADB_PORT = 5555
     }

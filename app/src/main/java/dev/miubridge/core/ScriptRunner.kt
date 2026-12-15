@@ -199,6 +199,7 @@ class ScriptRunner(private val context: Context, private val tools: CommandHandl
               key: function (key, opts) { return __screen(call('phone_key', __opts({key: key}, opts))); },
               handoff: function () { return call('phone_handoff', {}); },
               takeback: function () { return __screen(call('phone_takeback', {})); },
+              shell: function (command, o) { o = o || {}; return call('phone_shell', o.timeoutS ? {command: command, timeout_s: o.timeoutS} : {command: command}); },
               script: function () { throw new Error('a script cannot start another script'); },
               notes: function () { return call('phone_skills', {}).skills || []; },
               readNotes: function (name) { return call('phone_skill_read', {name: name}).skill || ''; },

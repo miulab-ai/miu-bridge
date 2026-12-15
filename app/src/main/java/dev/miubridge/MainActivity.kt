@@ -1276,6 +1276,8 @@ If you call the address with your own HTTP client, send a User-Agent header that
         val wxproxySavedMsg = stringResource(R.string.wxproxy_saved)
         val wxproxyClearedMsg = stringResource(R.string.wxproxy_cleared)
         var standby by remember { mutableStateOf(app.phone.standby) }
+        var shellAccess by remember { mutableStateOf(app.phone.shellAccess) }
+        var confirmShell by remember { mutableStateOf(false) }
         var confirmRotate by remember { mutableStateOf(false) }
         val replaced = stringResource(R.string.token_replaced)
         var humanPace by remember { mutableStateOf(app.phone.pace != "fast") }
@@ -1298,6 +1300,14 @@ If you call the address with your own HTTP client, send a User-Agent header that
             standby = on
             app.phone.standby = on
             app.phone.applyStandby(BridgeService.running.value)
+        }
+        fun onShellToggle(on: Boolean) {
+            if (on) {
+                confirmShell = true
+            } else {
+                shellAccess = false
+                app.phone.shellAccess = false
+            }
         }
         GroupCard {
             ListItem(
@@ -1332,6 +1342,32 @@ If you call the address with your own HTTP client, send a User-Agent header that
                 colors = clearItem(),
                 modifier = Modifier.clickable { policyDialog = true },
             )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.shell_title)) },
+                supportingContent = { Text(stringResource(R.string.shell_body)) },
+                leadingContent = { Icon(AppIcons.Terminal, null) },
+                trailingContent = { Switch(checked = shellAccess, onCheckedChange = ::onShellToggle) },
+                colors = clearItem(),
+                modifier = Modifier.clickable { onShellToggle(!shellAccess) },
+            )
+            if (confirmShell) {
+                AlertDialog(
+                    onDismissRequest = { confirmShell = false },
+                    icon = { Icon(AppIcons.Terminal, null) },
+                    title = { Text(stringResource(R.string.shell_confirm_title)) },
+                    text = { Text(stringResource(R.string.shell_confirm_body)) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmShell = false
+                            shellAccess = true
+                            app.phone.shellAccess = true
+                        }) { Text(stringResource(R.string.shell_confirm_allow)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmShell = false }) { Text(stringResource(R.string.action_cancel)) }
+                    },
+                )
+            }
             if (policyDialog) AppPolicyDialog(policyMode, policyBlocked, policyAllowed) { saved ->
                 policyDialog = false
                 if (saved != null) {

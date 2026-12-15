@@ -180,6 +180,11 @@
     <string name="apps_policy_none">Allow list is empty: agents cannot open any app</string>
     <string name="pace_title">Act at a human pace</string>
     <string name="pace_body">Slower in apps with accounts, to avoid being flagged</string>
+    <string name="shell_title">Shell access</string>
+    <string name="shell_body">Let agents run debugging shell commands (like adb shell). Off by default</string>
+    <string name="shell_confirm_title">Allow shell commands?</string>
+    <string name="shell_confirm_body">Agents can run commands as the debugging user (same as adb shell). This bypasses the blocked-app list and can read shared files, grant permissions, or install apps. Turn it on only when needed or on a dedicated phone.</string>
+    <string name="shell_confirm_allow">Allow</string>
     <string name="onphone_title">Agent on this phone</string>
     <string name="onphone_body">Give it tasks right here, no other device needed</string>
     <string name="rotate_title">Replace token</string>

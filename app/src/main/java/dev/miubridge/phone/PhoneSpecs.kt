@@ -24,7 +24,8 @@ internal object PhoneSpecs {
             "The phone's state, read without touching the display: `locked`, `ready` (the background display is up), `display` " +
                 "(id, width, height, dpi), `package` (the app in front on it), `main_display` (id 0, width, height, dpi, package), " +
                 "`reader` (element trees are available), `restarted` (the display was restarted and its apps closed, not yet reported " +
-                "in a result), `handed_off` (the app the owner still holds from phone_handoff, or null) and the app `version`.",
+                "in a result), `handed_off` (the app the owner still holds from phone_handoff, or null), `shell` (whether the owner " +
+                "has turned on Shell access in Miu Bridge), and the app `version`.",
         ),
         "phone_launch" to CommandSpec(
             "Open an app on the background display (or the foreground screen with `display: \"main\"`), or bring it to the front there. An app the owner has closed to agents is " +
@@ -115,6 +116,14 @@ internal object PhoneSpecs {
             "Bring back the app given to the owner by phone_handoff, exactly as they left it, and return its snapshot. Call it " +
                 "once the owner says they are done. Opening the app again instead would start a second copy from its home page.",
         ),
+        "phone_shell" to CommandSpec(
+            "Run a shell command on the phone as the debugging user (uid 2000, same as `adb shell`). Off by default: " +
+                "check `phone_status().shell` first; if off, fails with `shell_disabled` and you must ask the owner to turn " +
+                "on Shell access in Miu Bridge (More → Shell access). Returns `{ exit_code, output, truncated? }`.",
+            required = mapOf("command" to Param("string", "Shell command executed via `sh -c`.")),
+            optional = mapOf("timeout_s" to Param("integer", "Timeout in seconds, 1 to 120 (default 30).")),
+            timeoutMs = 130_000,
+        ),
     )
 
     val guide = """
@@ -154,5 +163,8 @@ internal object PhoneSpecs {
           act again once they have left it alone (20 s after their last touch).
         - `paced`, or a `warning` in a result: the phone is keeping an app's account from looking automated. Stop
           acting in that app, and hand off if a verification screen is showing. Do not work around it.
+        - `phone_shell`: runs a debugging shell command (`sh -c` as uid 2000, equivalent to `adb shell`), off by default.
+          `phone_status().shell` says whether it is enabled; if `shell_disabled`, ask the owner to turn on Shell access
+          in Miu Bridge (More → Shell access) when shell commands are genuinely needed.
     """.trimIndent()
 }

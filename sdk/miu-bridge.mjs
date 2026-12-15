@@ -242,6 +242,8 @@ export class Phone {
   async takeback() { return this.#screen("phone_takeback", {}); }
   /** Runs JavaScript on the phone that chains the tools in one request; returns what it printed. */
   async script(code) { return (await this.call("phone_script", { code })).data.output ?? ""; }
+  /** Runs a debugging shell command (`sh -c` as uid 2000) when Shell access is enabled in Miu Bridge; throws `shell_disabled` when off. */
+  async shell(command, { timeoutS } = {}) { return (await this.call("phone_shell", { command, timeout_s: timeoutS })).data; }
 
   // --- notes agents keep about apps on this phone ---
   async notes() { return (await this.call("phone_skills")).data.skills ?? []; }

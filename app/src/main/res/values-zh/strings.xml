@@ -180,6 +180,11 @@
     <string name="apps_policy_none">允许列表是空的：agent 什么 App 都打不开</string>
     <string name="pace_title">像人一样操作</string>
     <string name="pace_body">在有账号的 App 里放慢节奏，降低被风控的风险</string>
+    <string name="shell_title">Shell 命令权限</string>
+    <string name="shell_body">允许 agent 执行调试 shell 命令（等同 adb shell），默认关闭</string>
+    <string name="shell_confirm_title">开启 Shell 命令权限？</string>
+    <string name="shell_confirm_body">开启后，agent 可以调试用户身份直接执行 shell 命令（等同 adb shell），会绕过已关闭应用限制，且能读写共享文件、授予权限或安装应用。建议仅在需要时临时打开，或在专用手机上开启。</string>
+    <string name="shell_confirm_allow">开启</string>
     <string name="onphone_title">手机上的 Agent</string>
     <string name="onphone_body">不用别的设备，直接在这里给它派任务</string>
     <string name="rotate_title">更换令牌</string>
