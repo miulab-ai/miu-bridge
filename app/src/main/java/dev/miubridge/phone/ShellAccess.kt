@@ -15,5 +15,9 @@ interface ShellAccess : Closeable {
 /** Nothing is listening where the shell should be (for adb: `adb tcpip` was not run, or the phone rebooted). */
 class ShellUnavailableException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-/** The shell refused our key: the owner declined or did not answer the authorization dialog in time. */
-class ShellNotAuthorizedException(message: String) : IOException(message)
+/** The shell refused our key or dropped the auth handshake ([wireless] distinguishes TLS pairing from legacy USB/tcpip). */
+class ShellNotAuthorizedException(
+    message: String,
+    val wireless: Boolean = false,
+    cause: Throwable? = null,
+) : IOException(message, cause)

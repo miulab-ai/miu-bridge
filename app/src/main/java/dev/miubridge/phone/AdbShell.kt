@@ -129,12 +129,13 @@ class AdbShell private constructor(
                         AdbMessage.read(input)
                     } catch (e: IOException) {
                         // TLS 1.3: adbd checks our certificate after the handshake and answers an
-                        // unknown key with an alert on the first read.
-                        if (tls != null && e is TlsFatalAlertReceived) {
-                            throw ShellNotAuthorizedException("adbd does not know our key (pair again)")
+                        // unknown/revoked key with a TLS alert or an immediate TCP RST (SocketException / EOF)
+                        // on the first read.
+                        if (tls != null && (e is TlsFatalAlertReceived || e is java.net.SocketException || e is EOFException || e.javaClass.name.contains("Tls"))) {
+                            throw ShellNotAuthorizedException("adbd closed wireless TLS (${e.javaClass.simpleName}: ${e.message.orEmpty()})", wireless = true, cause = e)
                         }
                         if (sentPublicKey && (e is SocketTimeoutException || e is EOFException)) {
-                            throw ShellNotAuthorizedException("adb authorization was not granted")
+                            throw ShellNotAuthorizedException("adb authorization was not granted", wireless = false, cause = e)
                         }
                         throw e
                     }
@@ -146,7 +147,7 @@ class AdbShell private constructor(
                             tls = try {
                                 AdbTls.handshake(socket, key.key)
                             } catch (e: IOException) {
-                                throw ShellNotAuthorizedException("adbd did not accept our key over TLS (not paired?)")
+                                throw ShellNotAuthorizedException("adbd rejected wireless TLS (${e.javaClass.simpleName}: ${e.message.orEmpty()})", wireless = true, cause = e)
                             }
                             input = DataInputStream(tls.input)
                             output = tls.output

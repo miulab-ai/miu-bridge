@@ -118,6 +118,30 @@ class PhoneController(private val context: Context) : CommandHandler {
     /** Applies [standby] while the service runs; always off when it stops. */
     fun applyStandby(serviceRunning: Boolean) = screenKeeper.setStandby(serviceRunning && standby)
 
+    private val setupLog = ArrayDeque<String>()
+
+    private fun diag(line: String) {
+        val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        synchronized(setupLog) {
+            if (setupLog.size >= 40) setupLog.removeFirst()
+            setupLog.addLast("$ts $line")
+        }
+    }
+
+    /** Redacted diagnostic summary for troubleshooting setup failures (no tokens or private keys). */
+    fun diagnosticLog(): String = buildString {
+        appendLine("Miu Bridge ${dev.miubridge.BuildConfig.VERSION_NAME} (${dev.miubridge.BuildConfig.VERSION_CODE})")
+        appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
+        appendLine("Wireless: on=${WirelessAdb.isOn(context)} paired=${WirelessAdb.isPaired(context)} canSwitchOn=${WirelessAdb.canSwitchOn(context)}")
+        appendLine("State: shellReady=${state.value.shellReady} a11yReady=${state.value.a11yReady} resting=${state.value.resting}")
+        appendLine("Message: ${state.value.message}")
+        appendLine("--- recent setup ---")
+        synchronized(setupLog) {
+            if (setupLog.isEmpty()) appendLine("(none)")
+            else setupLog.forEach { appendLine(it) }
+        }
+    }
+
     /** Connects to (or starts) the shell helper and the background display. Safe to call repeatedly. */
     suspend fun ensureShell(): Boolean = setupLock.withLock {
         withContext(Dispatchers.IO) {
@@ -125,14 +149,19 @@ class PhoneController(private val context: Context) : CommandHandler {
                 setUp()
                 true
             } catch (e: ShellUnavailableException) {
+                diag("fail unavailable: ${e.message}")
                 fail(context.getString(R.string.phone_err_no_shell))
             } catch (e: ShellNotAuthorizedException) {
-                fail(context.getString(R.string.phone_err_not_authorized))
+                diag("fail auth(wireless=${e.wireless}): ${e.message}")
+                fail(context.getString(if (e.wireless) R.string.phone_err_wireless_auth else R.string.phone_err_not_authorized))
             } catch (e: HelperError) {
+                diag("fail helper: ${e.message}")
                 fail(context.getString(R.string.phone_err_helper, e.message.orEmpty()))
             } catch (e: Exception) {
+                val detail = listOfNotNull(e.javaClass.simpleName, e.message?.trim()?.take(80)?.takeIf { it.isNotEmpty() }).joinToString(": ")
+                diag("fail exception: $detail")
                 Log.w(TAG, "phone setup failed", e)
-                fail(context.getString(R.string.phone_err_start, e.javaClass.simpleName))
+                fail(context.getString(R.string.phone_err_start, detail))
             }
         }
     }
@@ -1295,28 +1324,45 @@ class PhoneController(private val context: Context) : CommandHandler {
      */
     private fun openShell(key: AdbKey): AdbShell {
         val paired = WirelessAdb.isPaired(context)
+        val wirelessOn = WirelessAdb.isOn(context) || (paired && WirelessAdb.switchOn(context))
         var wirelessError: IOException? = null
+        diag("openShell: paired=$paired wirelessOn=$wirelessOn")
         // Only a phone paired from the app gets wireless debugging switched on by us (e.g. after a reboot).
-        if (WirelessAdb.isOn(context) || (paired && WirelessAdb.switchOn(context))) {
+        if (wirelessOn) {
             progress(context.getString(R.string.phone_finding_port))
-            val port = WirelessAdb.findLocalPort(context, WirelessAdb.CONNECT_SERVICE, 10_000)
+            val endpoints = WirelessAdb.findLocalEndpoints(context, WirelessAdb.CONNECT_SERVICE, 10_000)
+            diag("wireless endpoints: ${endpoints.joinToString { "${it.host}:${it.port}" }.ifEmpty { "(none)" }}")
             // Right after pairing, Android may take a moment to trust the new key.
-            val attempts = if (paired) 4 else 1
-            if (port != null) for (attempt in 1..attempts) {
-                try {
-                    return AdbShell.connect("127.0.0.1", port, key, AdbKey.NAME) {}
-                        .also { Log.i(TAG, "shell via wireless debugging") }
-                } catch (e: ShellNotAuthorizedException) {
-                    wirelessError = e
-                    if (attempt < attempts) Thread.sleep(1_000)
+            val attempts = if (paired) 3 else 1
+            if (endpoints.isNotEmpty()) for (attempt in 1..attempts) {
+                for (ep in endpoints) {
+                    val hosts = linkedSetOf("127.0.0.1", ep.host)
+                    for (host in hosts) {
+                        try {
+                            return AdbShell.connect(host, ep.port, key, AdbKey.NAME) {}
+                                .also {
+                                    diag("connected via wireless $host:${ep.port}")
+                                    Log.i(TAG, "shell via wireless debugging ($host:${ep.port})")
+                                }
+                        } catch (e: IOException) {
+                            diag("wireless $host:${ep.port} attempt $attempt failed: ${e.javaClass.simpleName}: ${e.message}")
+                            // Prefer keeping a wireless auth error over a later generic unavailable error.
+                            if (wirelessError == null || e is ShellNotAuthorizedException) wirelessError = e
+                        }
+                    }
                 }
+                if (attempt < attempts) Thread.sleep(1_000)
             }
         }
         try {
             return AdbShell.connect("127.0.0.1", ADB_PORT, key, AdbKey.NAME) {
                 progress(context.getString(R.string.phone_wait_allow))
-            }.also { Log.i(TAG, "shell via adb tcpip port") }
+            }.also {
+                diag("connected via adb tcpip 127.0.0.1:$ADB_PORT")
+                Log.i(TAG, "shell via adb tcpip port")
+            }
         } catch (e: ShellUnavailableException) {
+            diag("tcpip 127.0.0.1:$ADB_PORT unavailable: ${e.message}")
             throw wirelessError ?: e
         }
     }

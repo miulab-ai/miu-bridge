@@ -37,8 +37,17 @@ object WirelessAdb {
     fun switchOn(context: Context): Boolean =
         canSwitchOn(context) && runCatching { Settings.Global.putInt(context.contentResolver, SETTING, 1) }.getOrDefault(false)
 
+    data class Endpoint(val host: String, val port: Int)
+
     /** Finds the port this phone's adbd advertises for [type], or null. Blocks up to [timeoutMs]. */
-    fun findLocalPort(context: Context, type: String, timeoutMs: Long): Int? {
+    fun findLocalPort(context: Context, type: String, timeoutMs: Long): Int? =
+        findLocalEndpoints(context, type, timeoutMs).firstOrNull()?.port
+
+    /**
+     * Finds all local adbd endpoints advertised for [type] without opening a throwaway probe socket
+     * (some OEM adbd builds drop or reset connections after an aborted bare TCP connect).
+     */
+    fun findLocalEndpoints(context: Context, type: String, timeoutMs: Long): List<Endpoint> {
         val nsd = context.getSystemService(NsdManager::class.java)
         val local = localAddresses()
         val found = LinkedBlockingQueue<NsdServiceInfo>()
@@ -55,24 +64,26 @@ object WirelessAdb {
         }
         nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
+        val endpoints = LinkedHashSet<Endpoint>()
         try {
             while (true) {
                 val left = (deadline - System.nanoTime()) / 1_000_000
-                if (left <= 0) return null
-                val service = found.poll(left, TimeUnit.MILLISECONDS) ?: return null
-                val resolved = resolve(nsd, service, 3_000) ?: continue
-                // Other phones on the same Wi-Fi advertise too; only our own adbd will do. And adbd can leave
-                // an earlier port advertised after it moved to a new one, so only a port that answers counts.
-                if (resolved.host?.hostAddress in local && listening(resolved.port)) return resolved.port
+                if (left <= 0) break
+                // Once we have at least one local endpoint, wait briefly for any additional records then return.
+                val waitMs = if (endpoints.isEmpty()) left else minOf(left, 350L)
+                val service = found.poll(waitMs, TimeUnit.MILLISECONDS) ?: break
+                val resolved = resolve(nsd, service, minOf(3_000L, left.coerceAtLeast(500L))) ?: continue
+                val host = resolved.host?.hostAddress?.substringBefore('%') ?: continue
+                if (host in local && resolved.port > 0) {
+                    endpoints.add(Endpoint(host, resolved.port))
+                }
             }
         } finally {
             runCatching { nsd.stopServiceDiscovery(listener) }
         }
+        // Prefer the latest resolved endpoint first (adbd can leave an older port advertised after restart).
+        return endpoints.toList().reversed()
     }
-
-    private fun listening(port: Int): Boolean = runCatching {
-        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), 1_000) }
-    }.isSuccess
 
     @Suppress("DEPRECATION") // resolveService is the call that exists on every Android 11+ release
     private fun resolve(nsd: NsdManager, service: NsdServiceInfo, timeoutMs: Long): NsdServiceInfo? {

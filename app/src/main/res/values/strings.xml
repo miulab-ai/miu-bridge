@@ -228,6 +228,10 @@
     <string name="action_clear">Clear</string>
     <string name="phone_err_no_shell">Can\'t reach this phone\'s debugging yet. Do “Pair wireless debugging” in Setup (Android 11+, on Wi-Fi, no computer).</string>
     <string name="phone_err_not_authorized">Debugging wasn\'t allowed. Tap Retry and choose Allow on the prompt. If no prompt appears, turn USB debugging off and on in Developer options, then tap Retry.</string>
+    <string name="phone_err_wireless_auth">Wireless debugging connection was refused or reset. Remove old “miubridge” entries in Developer options → Wireless debugging → Paired devices and pair again, or run “adb tcpip 5555” from a computer.</string>
+    <string name="copy_diag_title">Copy diagnostic log</string>
+    <string name="copy_diag_body">Recent startup steps and errors for troubleshooting (no tokens or keys)</string>
+    <string name="copy_diag_copied">Diagnostic log copied</string>
     <string name="phone_err_helper">The background screen failed to start: %1$s</string>
     <string name="phone_err_start">The background screen service failed to start (%1$s)</string>
     <string name="phone_closed">Background screen closed</string>

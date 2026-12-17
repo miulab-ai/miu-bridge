@@ -211,6 +211,10 @@ S = {
  # phone controller
  "phone_err_no_shell": ("Can't reach this phone's debugging yet. Do “Pair wireless debugging” in Setup (Android 11+, on Wi-Fi, no computer).", "还没连上本机调试。请在“设置”里做“无线调试配对”（安卓 11 以上，连着 Wi-Fi，不需要电脑）"),
  "phone_err_not_authorized": ("Debugging wasn't allowed. Tap Retry and choose Allow on the prompt. If no prompt appears, turn USB debugging off and on in Developer options, then tap Retry.", "调试授权没通过。点“重试”，在弹窗里点“允许”。如果没有弹窗，到开发者选项里把“USB 调试”关掉再打开，然后点“重试”"),
+ "phone_err_wireless_auth": ("Wireless debugging connection was refused or reset. Remove old “miubridge” entries in Developer options → Wireless debugging → Paired devices and pair again, or run “adb tcpip 5555” from a computer.", "无线调试连接被系统拒绝或断开。请到“开发者选项→无线调试→已配对的设备”删掉旧的 miubridge 后重新配对，或用电脑执行一次 adb tcpip 5555"),
+ "copy_diag_title": ("Copy diagnostic log", "复制诊断日志"),
+ "copy_diag_body": ("Recent startup steps and errors for troubleshooting (no tokens or keys)", "包含近期启动步骤与报错信息，不含令牌与密钥"),
+ "copy_diag_copied": ("Diagnostic log copied", "诊断日志已复制"),
  "phone_err_helper": ("The background screen failed to start: %1$s", "后台屏启动失败：%1$s"),
  "phone_err_start": ("The background screen service failed to start (%1$s)", "后台屏服务启动失败（%1$s）"),
  "phone_closed": ("Background screen closed", "后台屏已关闭"),

@@ -228,6 +228,10 @@
     <string name="action_clear">清除</string>
     <string name="phone_err_no_shell">还没连上本机调试。请在“设置”里做“无线调试配对”（安卓 11 以上，连着 Wi-Fi，不需要电脑）</string>
     <string name="phone_err_not_authorized">调试授权没通过。点“重试”，在弹窗里点“允许”。如果没有弹窗，到开发者选项里把“USB 调试”关掉再打开，然后点“重试”</string>
+    <string name="phone_err_wireless_auth">无线调试连接被系统拒绝或断开。请到“开发者选项→无线调试→已配对的设备”删掉旧的 miubridge 后重新配对，或用电脑执行一次 adb tcpip 5555</string>
+    <string name="copy_diag_title">复制诊断日志</string>
+    <string name="copy_diag_body">包含近期启动步骤与报错信息，不含令牌与密钥</string>
+    <string name="copy_diag_copied">诊断日志已复制</string>
     <string name="phone_err_helper">后台屏启动失败：%1$s</string>
     <string name="phone_err_start">后台屏服务启动失败（%1$s）</string>
     <string name="phone_closed">后台屏已关闭</string>

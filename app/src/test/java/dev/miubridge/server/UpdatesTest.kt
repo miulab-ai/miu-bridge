@@ -45,4 +45,18 @@ class UpdatesTest {
         assertNull(Updates.apkOf(JSONArray("""[{"name":"app.apk","browser_download_url":"https://github.com/o/r/app.apk","digest":"md5:abc"}]""")))
         assertNull(Updates.apkOf(null))
     }
+
+    @Test fun trustedMirrorManifestIsParsedAndUntrustedIsRejected() {
+        val ok = Updates.parseMirror(
+            org.json.JSONObject("""{"version":"v0.2.27","apk":"https://api.miulab.ai/dl/miu-bridge/miu-bridge-0.2.27.apk","sha256":"sha256:${sha.uppercase()}"}""")
+        )
+        assertEquals("0.2.27", ok?.version)
+        assertEquals("https://api.miulab.ai/dl/miu-bridge/miu-bridge-0.2.27.apk", ok?.apk)
+        assertEquals(sha, ok?.sha256)
+        assertEquals("https://miulab.ai/download/", ok?.page)
+
+        assertNull(Updates.parseMirror(org.json.JSONObject("""{"version":"0.2.27","apk":"https://evil.example/a.apk","sha256":"$sha"}""")))
+        assertNull(Updates.parseMirror(org.json.JSONObject("""{"version":"0.2.27","apk":"https://api.miulab.ai/dl/a.apk","sha256":"bad"}""")))
+        assertNull(Updates.parseMirror(org.json.JSONObject("""{"version":"0.2.27","apk":"https://api.miulab.ai/dl/a.apk","sha256":"$sha","page":"https://evil.example/"}""")))
+    }
 }

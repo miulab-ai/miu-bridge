@@ -879,7 +879,7 @@ class MainActivity : ComponentActivity() {
                 getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
             )
         }
-        val allDone = paired && battery
+        val allDone = phone.shellReady && battery
         var expandedChoice by remember { mutableStateOf<Boolean?>(null) }
         val expanded = expandedChoice ?: !allDone
         val alreadyAllowed = stringResource(R.string.already_allowed)
@@ -1418,6 +1418,17 @@ If you call the address with your own HTTP client, send a User-Agent header that
                 modifier = Modifier.clickable {
                     wxproxyCfg = WxProxyClient.Config.load(this@MainActivity)
                     wxproxyDialog = true
+                },
+            )
+            val diagCopied = stringResource(R.string.copy_diag_copied)
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.copy_diag_title)) },
+                supportingContent = { Text(stringResource(R.string.copy_diag_body)) },
+                leadingContent = { Icon(AppIcons.Copy, null) },
+                colors = clearItem(),
+                modifier = Modifier.clickable {
+                    copy(app.phone.diagnosticLog())
+                    say(diagCopied)
                 },
             )
             ListItem(

@@ -18,11 +18,13 @@ android {
         applicationId = "dev.miubridge"
         minSdk = 30
         targetSdk = 35
-        versionCode = 28
-        versionName = "0.2.26"
+        versionCode = 29
+        versionName = "0.2.27"
         buildConfigField("String", "RELAY_URL", "\"${providers.gradleProperty("relayUrl").getOrElse("https://phone.jinshang.ai,https://hk.jinshang.ai")}\"")
         // The GitHub repository whose releases the app checks for a newer version; empty turns the check off.
         buildConfigField("String", "RELEASES_REPO", "\"${providers.gradleProperty("releasesRepo").getOrElse("miulab-ai/miu-bridge")}\"")
+        // Direct mirror manifest (checked before GitHub so China mainland phones download without drops).
+        buildConfigField("String", "UPDATES_MIRROR_URL", "\"${providers.gradleProperty("updatesMirrorUrl").getOrElse("https://api.miulab.ai/dl/miu-bridge/latest.json")}\"")
     }
     signingConfigs {
         if (keystore != null) create("release") {
