@@ -179,7 +179,7 @@ class WxProxyClient(private val context: Context) {
             get() = WxProxyProtocol.isValidWsUrl(wsUrl) && tunnelToken.trim().length >= 24
 
         companion object {
-            const val DEFAULT_WS_URL = "wss://go.miulab.ai/wxproxy/tunnel"
+            const val DEFAULT_WS_URL = "wss://go.miulab.ai/wxproxy/ws"
             private const val PREFS = "wxproxy"
 
             fun load(context: Context): Config {
