@@ -261,6 +261,70 @@ class WxProxyTest {
         assertNull(WxProxyProtocol.parseSetupUri("miubridge://other?proxy_ws=wss://a.b/ws&proxy_token=$tok"))
     }
 
+    @Test
+    fun nudgeReconnectDropsAndReconnectsFast() {
+        val tok = "miuw_0123456789abcdef0123456789abcdef"
+        val wsServer = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val wsPort = wsServer.localPort
+        val connectCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val firstConnected = CountDownLatch(1)
+        val secondConnected = CountDownLatch(1)
+
+        val srvThread = thread(isDaemon = true) {
+            repeat(2) {
+                runCatching {
+                    wsServer.accept().use { sock ->
+                        val inp = BufferedInputStream(sock.getInputStream())
+                        val out = sock.getOutputStream()
+                        var wsKey = ""
+                        while (true) {
+                            val line = readHttpLine(inp) ?: break
+                            if (line.isEmpty()) break
+                            if (line.lowercase().startsWith("sec-websocket-key:")) wsKey = line.substringAfter(":").trim()
+                        }
+                        val accept = java.util.Base64.getEncoder().encodeToString(
+                            MessageDigest.getInstance("SHA-1").digest((wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray())
+                        )
+                        out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n".toByteArray())
+                        out.flush()
+                        val authFrame = readWsFrame(inp)
+                        if (authFrame.opcode == 0x01) {
+                            writeWsFrame(out, 0x01, """{"type":"auth_ok","userId":"u_nudge"}""".toByteArray())
+                        }
+                        // Hold until client drops
+                        runCatching { readWsFrame(inp) }
+                    }
+                }
+            }
+        }
+
+        val engine = WxProxyEngine(
+            wsUrl = "ws://127.0.0.1:$wsPort/wxproxy/tunnel",
+            tunnelToken = tok,
+            allowPrivate = true,
+            onStatus = {
+                if (it.connected) {
+                    val c = connectCount.incrementAndGet()
+                    if (c == 1) firstConnected.countDown()
+                    if (c == 2) secondConnected.countDown()
+                }
+            },
+        )
+        engine.start()
+        try {
+            assertTrue("first connect", firstConnected.await(5, TimeUnit.SECONDS))
+            val t0 = System.currentTimeMillis()
+            engine.nudgeReconnect(dropActive = true)
+            assertTrue("second connect after nudge", secondConnected.await(5, TimeUnit.SECONDS))
+            val elapsed = System.currentTimeMillis() - t0
+            assertTrue("reconnected quickly (${elapsed}ms)", elapsed < 4_000L)
+        } finally {
+            engine.stop()
+            runCatching { wsServer.close() }
+            srvThread.join(2000)
+        }
+    }
+
     private data class WsFrame(val opcode: Int, val payload: ByteArray)
 
     private fun readHttpLine(inp: BufferedInputStream): String? {

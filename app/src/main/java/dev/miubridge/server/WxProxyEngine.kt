@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -68,9 +69,11 @@ class WxProxyEngine(
     private val http = OkHttpClient.Builder()
         .connectTimeout(WxProxyProtocol.CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     private val stopped = AtomicBoolean(false)
+    private val reconnectSignal = Channel<Unit>(capacity = Channel.CONFLATED)
     private var scope: CoroutineScope? = null
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var authedUserId: String = ""
@@ -207,10 +210,26 @@ class WxProxyEngine(
                     break
                 }
                 emitStatus(connected = false, reason = "reconnecting:${backoffMs / 1000}s")
-                delay(backoffMs)
-                backoffMs = (backoffMs * 9 / 5).coerceAtMost(30_000L)
+                val nudged = withTimeoutOrNull(backoffMs) {
+                    reconnectSignal.receive()
+                    true
+                } == true
+                backoffMs = if (nudged) 1_000L else (backoffMs * 9 / 5).coerceAtMost(30_000L)
             }
         }
+    }
+
+    /**
+     * Immediately wakes a sleeping reconnect backoff (e.g. when Android ConnectivityManager reports
+     * network restored). Set [dropActive] = true when the previous network vanished so a stale
+     * socket is torn down immediately instead of waiting for heartbeat silence.
+     */
+    fun nudgeReconnect(dropActive: Boolean = false) {
+        if (stopped.get()) return
+        if (dropActive) {
+            activeWs?.cancel()
+        }
+        reconnectSignal.trySend(Unit)
     }
 
     fun stop() {
