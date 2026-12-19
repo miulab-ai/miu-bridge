@@ -166,12 +166,16 @@ object WxProxyProtocol {
         val proxyWsUrl: String? = null,
         val proxyToken: String? = null,
         val relayUrl: String? = null,
+        val bindUrl: String? = null,
+        val bindToken: String? = null,
         val autoEnable: Boolean = true,
     ) {
         val hasProxy: Boolean get() = !proxyWsUrl.isNullOrBlank() && !proxyToken.isNullOrBlank()
         val hasRelay: Boolean get() = !relayUrl.isNullOrBlank()
+        val hasBind: Boolean get() = !bindUrl.isNullOrBlank() && !bindToken.isNullOrBlank()
         val proxyHost: String? get() = proxyWsUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() }
         val relayHost: String? get() = relayUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+        val bindHost: String? get() = bindUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() }
     }
 
     /**
@@ -222,12 +226,26 @@ object WxProxyProtocol {
             parts.joinToString(",")
         } else null
 
-        if (validProxyWs == null && validRelay == null) return null
+        val rawBindUrl = params["bind_url"] ?: params["bindUrl"]
+        val rawBindTok = params["bind_token"] ?: params["bindToken"]
+        val hasAnyBind = !rawBindUrl.isNullOrBlank() || !rawBindTok.isNullOrBlank()
+        val validBindUrl = if (hasAnyBind) {
+            if (rawBindUrl != null && rawBindTok != null && isValidHttpsUrl(rawBindUrl) && rawBindTok.length >= 24 && !rawBindTok.any { it.isWhitespace() || it == '\u0000' }) {
+                rawBindUrl
+            } else {
+                return null
+            }
+        } else null
+        val validBindTok = if (validBindUrl != null) rawBindTok else null
+
+        if (validProxyWs == null && validRelay == null && validBindUrl == null) return null
         val autoEnable = params["auto_enable"]?.lowercase() !in setOf("0", "false", "no")
         return SetupLink(
             proxyWsUrl = validProxyWs,
             proxyToken = validProxyTok,
             relayUrl = validRelay,
+            bindUrl = validBindUrl,
+            bindToken = validBindTok,
             autoEnable = autoEnable,
         )
     }

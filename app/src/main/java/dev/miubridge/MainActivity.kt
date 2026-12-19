@@ -118,6 +118,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
 import dev.miubridge.server.Installer
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -299,6 +301,13 @@ class MainActivity : ComponentActivity() {
                                 fontFamily = FontFamily.Monospace,
                             )
                         }
+                        if (setup.hasBind) {
+                            Text(
+                                "云端一键绑定（家宽出口 + 远程操机）：${setup.bindHost ?: setup.bindUrl.orEmpty()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
                     }
                 },
                 confirmButton = {
@@ -311,6 +320,75 @@ class MainActivity : ComponentActivity() {
                                     linked = account.linked
                                     relayChanged = true
                                 }
+                            }
+                            if (setup.hasBind) {
+                                say("正在连接云端并配置家宽出口与远程操机…")
+                                if (!account.linked) {
+                                    val linkErr = account.link()
+                                    if (linkErr != null) {
+                                        say("远程中继连接失败：$linkErr")
+                                        return@launch
+                                    }
+                                    linked = account.linked
+                                    relayChanged = true
+                                }
+                                val mcpUrl = account.mcpUrl
+                                val mcpTok = app.token.value
+                                if (mcpUrl.isNullOrBlank()) {
+                                    say("未能获取本机远程操机地址，请重试")
+                                    return@launch
+                                }
+                                val bindRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching {
+                                        val client = okhttp3.OkHttpClient.Builder()
+                                            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                                            .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+                                            .writeTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                                            .build()
+                                        val deviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+                                        val payload = org.json.JSONObject()
+                                            .put("kind", "android")
+                                            .put("name", deviceName)
+                                            .put("model", android.os.Build.MODEL)
+                                            .put("osVersion", "Android ${android.os.Build.VERSION.RELEASE}")
+                                            .put("bridgeUrl", mcpUrl)
+                                            .put("bridgeToken", mcpTok)
+                                            .put("enableEgress", true)
+                                        val req = okhttp3.Request.Builder()
+                                            .url(setup.bindUrl!!)
+                                            .header("Authorization", "Bearer ${setup.bindToken!!}")
+                                            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                                            .build()
+                                        client.newCall(req).execute().use { resp ->
+                                            val rawBody = resp.body?.string().orEmpty()
+                                            val json = runCatching { org.json.JSONObject(rawBody) }.getOrNull()
+                                            if (!resp.isSuccessful) {
+                                                val msg = json?.optString("msg").orEmpty().ifBlank { "HTTP ${resp.code}" }
+                                                error(msg)
+                                            }
+                                            json ?: error("空响应")
+                                        }
+                                    }
+                                }
+                                val json = bindRes.getOrElse { err ->
+                                    say("云端绑定失败：${err.message ?: "网络错误"}")
+                                    return@launch
+                                }
+                                val wxp = json.optJSONObject("wxproxy")
+                                val wsUrl = wxp?.optString("wsUrl").orEmpty().trim()
+                                val tunnelTok = wxp?.optString("tunnelToken").orEmpty().trim()
+                                if (wsUrl.isNotEmpty() && tunnelTok.length >= 24) {
+                                    WxProxyClient.Config.save(this@MainActivity, wsUrl, tunnelTok, true)
+                                }
+                                if (!BridgeService.running.value) {
+                                    BridgeService.start(this@MainActivity)
+                                } else if (relayChanged) {
+                                    restartService()
+                                } else {
+                                    BridgeService.reloadWxProxy(this@MainActivity)
+                                }
+                                say("已连上云端 Miu（家宽出口 + 远程操机就绪）")
+                                return@launch
                             }
                             if (setup.hasProxy) {
                                 WxProxyClient.Config.save(
@@ -1497,6 +1575,12 @@ If you call the address with your own HTTP client, send a User-Agent header that
                         OutlinedTextField(
                             value = draftUrl,
                             onValueChange = {
+                                val setupLink = WxProxyProtocol.parseSetupUri(it)
+                                if (setupLink?.hasBind == true) {
+                                    wxproxyDialog = false
+                                    pendingSetup = setupLink
+                                    return@OutlinedTextField
+                                }
                                 val pasted = WxProxyProtocol.parsePastedConfig(it)
                                 if (pasted != null) {
                                     draftUrl = pasted.first

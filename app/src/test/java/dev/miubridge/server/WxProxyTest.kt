@@ -248,6 +248,15 @@ class WxProxyTest {
         assertEquals("https://phone.example.com", parsed.relayUrl)
         assertEquals("relay.example.com", parsed.proxyHost)
         assertEquals("phone.example.com", parsed.relayHost)
+
+        val bindTok = "miupair_eyJ2IjoxfQ.0123456789abcdef0123456789abcdef"
+        val bindOnly = WxProxyProtocol.parseSetupUri("miubridge://setup?bind_url=https%3A%2F%2Fapi.miulab.ai%2Fauth%2Fcloud%2Fdevices%2Fbind-by-qr&bind_token=$bindTok")
+        assertNotNull(bindOnly)
+        assertTrue(bindOnly!!.hasBind)
+        assertEquals("https://api.miulab.ai/auth/cloud/devices/bind-by-qr", bindOnly.bindUrl)
+        assertEquals(bindTok, bindOnly.bindToken)
+        assertEquals("api.miulab.ai", bindOnly.bindHost)
+        assertNull(WxProxyProtocol.parseSetupUri("miubridge://setup?bind_url=http%3A%2F%2Finsecure.test%2Fbind&bind_token=$bindTok"))
         assertTrue(parsed.autoEnable)
 
         // parsePastedConfig also accepts miubridge://setup?... URIs
