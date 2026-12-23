@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -61,21 +62,29 @@ class WxProxyEngine(
         val writeQueue: Channel<ByteArray> = Channel(capacity = Channel.UNLIMITED),
         val sendWindow: AtomicInteger = AtomicInteger(WxProxyProtocol.STREAM_WINDOW),
         val windowSignal: Channel<Unit> = Channel(capacity = Channel.CONFLATED),
-        val lastActiveAt: AtomicLong = AtomicLong(System.currentTimeMillis()),
+        val lastActiveAt: AtomicLong = AtomicLong(System.nanoTime() / 1_000_000L),
         val closed: AtomicBoolean = AtomicBoolean(false),
     )
+
+    private fun monoMs(): Long = System.nanoTime() / 1_000_000L
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(WxProxyProtocol.CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(WxProxyProtocol.PING_INTERVAL_MS, TimeUnit.MILLISECONDS)
         .build()
 
     private val stopped = AtomicBoolean(false)
+    private val reconnectSignal = Channel<Unit>(capacity = Channel.CONFLATED)
     private var scope: CoroutineScope? = null
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var authedUserId: String = ""
     private val streams = ConcurrentHashMap<Long, StreamState>()
     private val pendingOpens = ConcurrentHashMap.newKeySet<Long>()
+
+    fun reconnectNow() {
+        if (!stopped.get()) reconnectSignal.trySend(Unit)
+    }
 
     fun start() {
         if (scope != null) return
@@ -87,13 +96,13 @@ class WxProxyEngine(
             while (isActive && !stopped.get()) {
                 val closedSignal = Job()
                 val authFailed = AtomicBoolean(false)
-                val lastSeen = AtomicLong(System.currentTimeMillis())
+                val lastSeen = AtomicLong(monoMs())
                 val authed = AtomicBoolean(false)
 
                 val listener = object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         if (activeWs !== webSocket || stopped.get()) return
-                        lastSeen.set(System.currentTimeMillis())
+                        lastSeen.set(monoMs())
                         onTouchAwake()
                         val authMsg = JSONObject()
                             .put("type", "auth")
@@ -104,7 +113,7 @@ class WxProxyEngine(
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         if (activeWs !== webSocket || stopped.get()) return
-                        lastSeen.set(System.currentTimeMillis())
+                        lastSeen.set(monoMs())
                         val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
                         if (msg.optString("type") == "auth_ok") {
                             authed.set(true)
@@ -117,20 +126,23 @@ class WxProxyEngine(
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                         if (activeWs !== webSocket || stopped.get() || !authed.get()) return
-                        lastSeen.set(System.currentTimeMillis())
+                        lastSeen.set(monoMs())
                         val frame = WxProxyProtocol.unpackFrame(bytes.toByteArray()) ?: return
                         when (frame.type) {
                             WxProxyProtocol.T_PING -> {
+                                onTouchAwake()
                                 sendBinary(webSocket, WxProxyProtocol.packFrame(WxProxyProtocol.T_PONG, 0L))
                             }
-                            WxProxyProtocol.T_PONG -> Unit
+                            WxProxyProtocol.T_PONG -> {
+                                onTouchAwake()
+                            }
                             WxProxyProtocol.T_OPEN -> {
                                 s.launch { handleOpen(s, webSocket, frame.streamId, frame.payload) }
                             }
                             WxProxyProtocol.T_DATA -> {
                                 val st = streams[frame.streamId] ?: return
                                 if (frame.payload.isEmpty() || st.closed.get()) return
-                                st.lastActiveAt.set(System.currentTimeMillis())
+                                st.lastActiveAt.set(monoMs())
                                 st.writeQueue.trySend(frame.payload)
                             }
                             WxProxyProtocol.T_ACK -> {
@@ -177,13 +189,14 @@ class WxProxyEngine(
                 val watchdog = s.launch {
                     while (isActive) {
                         delay(WxProxyProtocol.PING_INTERVAL_MS)
-                        val now = System.currentTimeMillis()
+                        val now = monoMs()
                         if (now - lastSeen.get() > WxProxyProtocol.HEARTBEAT_SILENCE_MS) {
                             log("heartbeat silence exceeded; closing ws")
                             ws.cancel()
                             return@launch
                         }
                         if (authed.get()) {
+                            onTouchAwake()
                             sendBinary(ws, WxProxyProtocol.packFrame(WxProxyProtocol.T_PING, 0L))
                         }
                         // Sweep idle streams
@@ -207,8 +220,10 @@ class WxProxyEngine(
                     break
                 }
                 emitStatus(connected = false, reason = "reconnecting:${backoffMs / 1000}s")
-                delay(backoffMs)
-                backoffMs = (backoffMs * 9 / 5).coerceAtMost(30_000L)
+                // Drain any stale signal before waiting, then wake early if network recovers.
+                while (reconnectSignal.tryReceive().isSuccess) {}
+                val wokeEarly = withTimeoutOrNull(backoffMs) { reconnectSignal.receive() } != null
+                backoffMs = if (wokeEarly) 1_000L else (backoffMs * 9 / 5).coerceAtMost(30_000L)
             }
         }
     }
@@ -312,7 +327,7 @@ class WxProxyEngine(
                 for (chunk in st.writeQueue) {
                     if (st.closed.get() || activeWs !== ws) break
                     out.write(chunk)
-                    st.lastActiveAt.set(System.currentTimeMillis())
+                    st.lastActiveAt.set(monoMs())
                     if (activeWs === ws && !st.closed.get()) {
                         sendBinary(ws, WxProxyProtocol.packAck(streamId, chunk.size))
                     }
@@ -346,7 +361,7 @@ class WxProxyEngine(
                     val n = input.read(buf)
                     if (n < 0) break
                     if (n == 0) continue
-                    st.lastActiveAt.set(System.currentTimeMillis())
+                    st.lastActiveAt.set(monoMs())
                     st.sendWindow.addAndGet(-n)
                     val slice = if (n == buf.size) buf.copyOf() else buf.copyOfRange(0, n)
                     if (!sendBinary(ws, WxProxyProtocol.packFrame(WxProxyProtocol.T_DATA, streamId, slice))) {
